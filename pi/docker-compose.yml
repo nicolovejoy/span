@@ -104,6 +104,21 @@ services:
     depends_on:
       - influxdb
 
+  laundry-detector:
+    build: .
+    container_name: laundry-detector
+    restart: unless-stopped
+    command: ["python", "-u", "laundry_detector.py", "--loop"]
+    env_file:
+      - .env
+    environment:
+      - INFLUXDB_URL=http://influxdb:8086
+      - INFLUXDB_TOKEN=${INFLUXDB_TOKEN}
+      - INFLUXDB_ORG=home
+      - INFLUXDB_BUCKET=span
+    depends_on:
+      - influxdb
+
   weather:
     build: .
     container_name: weather
