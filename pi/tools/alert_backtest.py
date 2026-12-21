@@ -45,6 +45,13 @@ def part_str(p):
             f"({p.excess_kwh:+.1f}, {tag})")
 
 
+def fires_at_str(p):
+    """Smallest above-normal kWh excess that would alert on this part alone."""
+    b = p.baseline
+    stat = max(0.50 * b.median, 1.0) if b.mad == 0 else max(3 * b.mad, 0.20 * b.median, 1.0)
+    return f"fires at +{max(stat, rb.MATERIALITY_FLOOR_USD / dr.ENERGY_RATE):.1f}"
+
+
 def main(first: date, last: date):
     warm = first - timedelta(days=28)
     lo = warm - timedelta(days=rb.SIMILAR_LOOKBACK_DAYS)
@@ -78,7 +85,9 @@ def main(first: date, last: date):
             if v.category == "HVAC":
                 if v.hvac is not None:
                     j = v.hvac
-                    hvac_line = (f" | {part_str(j.space)} | {part_str(j.hot_water)} | combined "
+                    parts = (f"{part_str(j.total)} {fires_at_str(j.total)}" if j.total is not None
+                             else f"{part_str(j.space)} | {part_str(j.hot_water)}")
+                    hvac_line = (f" | {parts} | combined "
                                  f"{j.combined_kwh:+.1f} kWh ${abs(j.combined_kwh) * dr.ENERGY_RATE:.2f}")
                 else:
                     ex = v.value - v.baseline.median

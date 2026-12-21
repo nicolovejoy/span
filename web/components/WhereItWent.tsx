@@ -16,6 +16,7 @@ import {
 const ROW_FILL: Record<PanelKey, string> = {
   hvacUnsplit: "var(--trend-hvacUnsplit)",
   heat: "var(--trend-heat)",
+  heatHotWater: "var(--trend-heatHotWater)",
   cool: "var(--trend-cool)",
   hotWater: "var(--trend-hotWater)",
   unclassified: "var(--trend-hvacOther-hatch)",
@@ -74,6 +75,9 @@ export function WhereItWent({
                 style={{ width: `${max > 0 ? (r.value / max) * 100 : 0}%`, background: ROW_FILL[r.key] }}
               />
             </div>
+            {r.key === "heatHotWater" && (
+              <span className="text-xs text-zinc-500">{COPY.heatHotWaterSubline}</span>
+            )}
             {r.key === "hotWater" && (
               <span className="text-xs text-zinc-500">
                 {COPY.bathsSubline(fmt(unit === "usd" ? (bathKwh * r.value) / r.kwh : bathKwh))}
