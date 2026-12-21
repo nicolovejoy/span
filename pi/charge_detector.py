@@ -60,14 +60,17 @@ def find_charge_sessions(samples) -> list[dict]:
     """Find contiguous periods above threshold lasting >= MIN_DURATION_MIN.
 
     `samples` is any iterable of {"time", "power"} in time order (a list, or a
-    generator streaming several query chunks). Only *closed* runs — ones
-    followed by a below-threshold sample — are returned. A run still above
+    generator streaming several query chunks). Only whole runs — ones with a
+    below-threshold sample on both sides — are returned. A run still above
     threshold when the samples end is in progress; it is left for a later pass
-    once it has ended, so a session is written once, with its full length.
+    once it has ended. A run already above threshold at the first sample has
+    lost its real start to the lookback window; its apparent start moves on
+    every pass, so emitting it would write a new, shorter duplicate each time.
     """
     sessions = []
     run_start = None
     run_samples = []
+    seen_below = False
 
     for s in samples:
         if s["power"] >= POWER_THRESHOLD:
@@ -75,8 +78,9 @@ def find_charge_sessions(samples) -> list[dict]:
                 run_start = s["time"]
             run_samples.append(s)
         else:
-            if run_start and run_samples:
+            if run_samples and seen_below:
                 _maybe_add_session(sessions, run_start, run_samples)
+            seen_below = True
             run_start = None
             run_samples = []
 
@@ -104,7 +108,7 @@ def _maybe_add_session(sessions: list, run_start, run_samples: list):
 def event_already_exists(query_api, event_start: datetime) -> bool:
     """Check if a charge_event with this exact start already exists.
 
-    A closed session re-detected on a later pass has the identical start
+    A whole session re-detected on a later pass has the identical start
     timestamp (the same raw sample), so an exact match is the right key. The
     old +/-2 h window also matched *other* sessions nearby and skipped them.
     """
