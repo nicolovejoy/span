@@ -27,6 +27,7 @@ from rates import ENERGY_RATE, BASE_CHARGE_DAILY
 import report_baseline as rb
 import collector_health as ch
 import attribution
+import laundry
 from ev_circuit import CHARGE_CIRCUIT
 from email_kit import dash_url, html_to_text, wrap_email
 from hvac_modes import COOL_MIN_TEMP_F
@@ -692,6 +693,8 @@ class WeeklyContext:
     yoy: dict = field(default_factory=dict)
     # The car (CHARGE_CIRCUIT) on its own line: car_stats(). Empty = no car line.
     car: dict = field(default_factory=dict)
+    # kWh of each dryer_event started in the target week. Empty = no dryer line.
+    dryer_kwh: list[float] = field(default_factory=list)
 
     @property
     def date_str(self) -> str:
@@ -868,13 +871,20 @@ def build_weekly_context(query_api, week_start: date) -> WeeklyContext:
         logger.warning(f"weather query failed, omitting outdoor temperature: {e}")
         temp_f = temp_f_prev = None
 
+    try:
+        dryer_kwh = query_dryer_kwh(query_api, *(
+            flux_ts(local_day_utc_range(d)[0]) for d in (week_start, week_start + timedelta(days=7))))
+    except Exception as e:
+        logger.warning(f"dryer_event query failed, omitting the dryer line: {e}")
+        dryer_kwh = []
+
     return WeeklyContext(
         week_start=week_start, rows=rows, panel_daily=panel_daily, day_cat=day_cat,
         categories=categories, headline=headline, usage_rows=usage_rows,
         week_by_day=week_by_day, trend=trend, month_trend=month_trend,
         hvac_modes=hvac_modes, hvac_modes_prev=hvac_modes_prev,
         long_weeks=long_weeks, yoy=yoy, temp_f=temp_f, temp_f_prev=temp_f_prev,
-        car=car_stats(car_daily, week_start),
+        car=car_stats(car_daily, week_start), dryer_kwh=dryer_kwh,
     )
 
 
@@ -1383,6 +1393,29 @@ def render_usage_table(ctx: WeeklyContext) -> str:
 </table>'''
 
 
+def query_dryer_kwh(query_api, start: str, stop: str) -> list[float]:
+    """kWh of each dryer_event (laundry_detector) that started in [start, stop)."""
+    flux = f'''
+from(bucket: "{INFLUXDB_BUCKET}")
+  |> range(start: {start}, stop: {stop})
+  |> filter(fn: (r) => r._measurement == "dryer_event" and r._field == "energy_kwh")
+'''
+    return [rec.get_value() for table in query_api.query(flux, org=INFLUXDB_ORG)
+            for rec in table.records]
+
+
+def render_dryer_line(ctx: WeeklyContext) -> str:
+    """The dryer's share of the Washer/dryer/sub-panel row above it. Short
+    top-ups add their energy but are not counted as loads."""
+    if not ctx.dryer_kwh:
+        return ""
+    loads = sum(k >= laundry.LOAD_MIN_KWH for k in ctx.dryer_kwh)
+    kwh = sum(ctx.dryer_kwh)
+    return (f'<p style="font-size:13px;color:#444;">Dryer: <strong>{loads} load{"" if loads == 1 else "s"}, '
+            f'{kwh:.1f} kWh</strong> (${kwh * ENERGY_RATE:.2f}), part of '
+            f'{display_name("Unmonitored")}.</p>')
+
+
 def mom_comparison(day_cat: dict[date, dict[str, float]], as_of: date,
                    category: str) -> tuple[float, float]:
     """(this-month-to-date, same-cutoff last month) kWh for `category` — both
@@ -1523,7 +1556,7 @@ def render_explore_links(ctx: WeeklyContext) -> str:
 
 
 WEEKLY_SECTIONS = [render_headline, render_week_by_day_chart, render_12wk_trend_chart,
-                  render_12mo_trend_chart, render_usage_table, render_hvac_block,
+                  render_12mo_trend_chart, render_usage_table, render_dryer_line, render_hvac_block,
                   render_hvac_split_block, render_explore_links]
 
 

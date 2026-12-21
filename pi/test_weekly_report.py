@@ -492,6 +492,14 @@ class BuildWeeklyContextTest(unittest.TestCase):
         hvac = next(r for r in ctx.usage_rows if r["category"] == "HVAC")
         self.assertAlmostEqual(hvac["delta_yoy_pct"], 100.0)
 
+    def test_dryer_query_covers_the_week_and_a_failure_only_drops_the_line(self):
+        week = date(2026, 8, 3)
+        with mock.patch.object(dr, "query_dryer_kwh", return_value=[2.5]) as q:
+            self.assertEqual(self._build([], {}, week).dryer_kwh, [2.5])
+        self.assertEqual(q.call_args.args[1:], ("2026-08-03T07:00:00Z", "2026-08-10T07:00:00Z"))
+        with mock.patch.object(dr, "query_dryer_kwh", side_effect=RuntimeError("influx")):
+            self.assertEqual(self._build([], {}, week).dryer_kwh, [])
+
     def test_wires_queries_into_a_consistent_context(self):
         rows = [
             ("Heat pump", date(2026, 8, 3), 10.0),
@@ -610,6 +618,23 @@ class RenderTest(unittest.TestCase):
 
     def test_car_line_absent_without_car_data(self):
         self.assertEqual(dr.render_car_line(self.make_ctx()), "")
+
+    def test_dryer_line_counts_loads_but_keeps_the_energy_of_short_bursts(self):
+        ctx = self.make_ctx(dryer_kwh=[2.5, 0.4, 3.1])
+        self.assertIn("Dryer: <strong>2 loads, 6.0 kWh</strong> ($0.74)", dr.render_dryer_line(ctx))
+
+    def test_dryer_line_singular_and_burst_only_weeks(self):
+        self.assertIn("1 load, 2.5 kWh", dr.render_dryer_line(self.make_ctx(dryer_kwh=[2.5])))
+        self.assertIn("0 loads, 0.4 kWh", dr.render_dryer_line(self.make_ctx(dryer_kwh=[0.4])))
+
+    def test_dryer_line_hidden_without_runs(self):
+        self.assertEqual(dr.render_dryer_line(self.make_ctx()), "")
+        self.assertNotIn("Dryer:", dr.build_weekly_html(self.make_ctx()))
+
+    def test_dryer_line_follows_the_usage_table(self):
+        html = dr.build_weekly_html(self.make_ctx(dryer_kwh=[2.5]))
+        self.assertLess(html.index("Usage"), html.index("Dryer:"))
+        self.assertLess(html.index("Dryer:"), html.index("HVAC by day this week"))
 
     def test_usage_table_labels_the_car_row(self):
         rows = [{"category": "Car", "kwh": 54.6, "cost": 6.78, "delta_week_pct": None, "delta_12wk_pct": None,

@@ -90,7 +90,7 @@ export function EventLanes({
         </svg>
       </div>
 
-      {/* Row 2: bath + EV events */}
+      {/* Row 2: bath, EV and dryer events */}
       <div className="relative" style={{ height: LANE_H }}>
         <Gutter>Events</Gutter>
         <svg width={width} height={LANE_H} className="block">
@@ -125,7 +125,7 @@ export function EventLanes({
                     fill={bath ? color : "currentColor"}
                     className="pointer-events-none"
                   >
-                    {bath ? "bath" : `EV ${b.item.kwh.toFixed(1)} kWh`}
+                    {b.item.kind === "charge" ? `EV ${b.item.kwh.toFixed(1)} kWh` : b.item.kind}
                   </text>
                 )}
               </g>
