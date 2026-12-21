@@ -51,6 +51,21 @@ class FindChargeSessionsTest(unittest.TestCase):
         self.assertEqual(len(sessions), 1)
         self.assertAlmostEqual(sessions[0]["duration_min"], 119.5, delta=0.6)
 
+    def test_run_clipped_by_the_start_of_the_samples_is_not_emitted(self):
+        # The loop's lookback slides across old sessions. A clipped one has a
+        # new start time, so it was written again as an ever-shorter duplicate
+        # (2026-12-20: one 34.9 kWh charge became 16 events).
+        whole = samples([(10, 0), (120, 11000), (10, 0)])
+        full = cd.find_charge_sessions(whole)
+        self.assertEqual(len(full), 1)
+        for cut in range(len(whole)):
+            self.assertIn(cd.find_charge_sessions(whole[cut:]), ([], full))
+
+    def test_session_after_a_clipped_run_is_still_emitted(self):
+        s = samples([(40, 11000), (10, 0), (60, 11000), (1, 0)])
+        sessions = cd.find_charge_sessions(s)
+        self.assertEqual([x["start"] for x in sessions], [T0 + timedelta(minutes=50)])
+
     def test_short_closed_run_is_ignored(self):
         s = samples([(5, 0), (20, 11000), (5, 0)])
         self.assertEqual(cd.find_charge_sessions(s), [])
