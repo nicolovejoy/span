@@ -1611,20 +1611,21 @@ def _hvac_copy(target_date: date, value: float, age: str, hvac: "rb.HvacJudgemen
     more = "more" if c > 0 else "less"
     wd = target_date.strftime("%A")
     out = [f"<p>{age}HVAC used {value:.1f} kWh, {abs(c):.1f} kWh {more} than expected (${usd:.2f}).</p>"]
-    for p in (hvac.space, hvac.hot_water):
+    for p in (hvac.space, hvac.hot_water, hvac.total):
         if p is None:
             continue
+        label = "All HVAC" if p.name == "total" else "Heating and cooling (all HVAC except hot water)"
         verdict = "unusual" if p.result.is_anomalous else "within the normal range, not counted"
         if p.name == "hot_water":
             out.append(f"<p>Hot water: {p.value:.1f} kWh vs a normal {p.baseline.median:.1f} kWh "
                        f"for a {wd} &mdash; {verdict}.</p>")
         elif p.basis == "weather":
-            out.append(f"<p>Heating and cooling (all HVAC except hot water): {p.value:.1f} kWh vs an "
+            out.append(f"<p>{label}: {p.value:.1f} kWh vs an "
                        f"average {p.baseline.median:.1f} kWh on {p.baseline.n} days at similar "
                        f"temperature (within {rb.SIMILAR_TEMP_F:.0f}&deg;F of {hvac.temp_f:.0f}&deg;F, "
                        f"last {rb.SIMILAR_LOOKBACK_DAYS} days) &mdash; {verdict}.</p>")
         else:
-            out.append(f"<p>Heating and cooling (all HVAC except hot water): {p.value:.1f} kWh vs a "
+            out.append(f"<p>{label}: {p.value:.1f} kWh vs a "
                        f"normal {p.baseline.median:.1f} kWh for a {wd} (too few days at similar "
                        f"temperature to compare) &mdash; {verdict}.</p>")
     return "\n".join(out)
@@ -1676,9 +1677,14 @@ def render_anomaly_email(target_date: date,
         link = _html.escape(day_link(target_date, cat, drill=True), quote=True)
         split_line = ""
         if cat == "HVAC" and mode_split and any(mode_split.values()):
-            split_line = (f'<p>Heat {mode_split.get("heat", 0.0):.1f} &middot; '
-                          f'Cool {mode_split.get("cool", 0.0):.1f} &middot; '
-                          f'Hot water {mode_split.get("hot_water", 0.0):.1f} kWh that day.</p>\n')
+            if hvac is not None and hvac.total is not None:
+                both = mode_split.get("heat", 0.0) + mode_split.get("hot_water", 0.0)
+                split_line = (f'<p>Heat + hot water {both:.1f} kWh that day (in heating weather '
+                              f'the two can&rsquo;t be told apart).</p>\n')
+            else:
+                split_line = (f'<p>Heat {mode_split.get("heat", 0.0):.1f} &middot; '
+                              f'Cool {mode_split.get("cool", 0.0):.1f} &middot; '
+                              f'Hot water {mode_split.get("hot_water", 0.0):.1f} kWh that day.</p>\n')
         n = episode_days(cat)
         age = ("<strong>NEW today</strong> &middot; " if n <= 1 else
                f"Day {n} since {episode_since[cat].strftime('%b %-d')} &middot; ")

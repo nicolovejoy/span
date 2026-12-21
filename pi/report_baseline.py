@@ -11,6 +11,10 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 
+# hvac_modes.HEAT_MAX_TEMP_F, restated (test_report_baseline.py pins the two together) so this
+# module stays importable on its own by tools/alert_backtest.py. At or below it, space-heating
+# runs look like hot water to the classifier, so the split is not used.
+HEATING_WEATHER_MAX_F = 58.0
 MATERIALITY_FLOOR_USD = 1.50
 SIMILAR_TEMP_F = 3.0          # ± band, inclusive
 SIMILAR_LOOKBACK_DAYS = 60    # target-60 .. target-1
@@ -119,7 +123,7 @@ def weather_matched_baseline(samples: list[float],
 
 @dataclass
 class PartJudgement:
-    name: str              # "space" | "hot_water"
+    name: str              # "space" | "hot_water" | "total"
     value: float           # the part's kWh on the target day
     baseline: Baseline     # .median is the center (mean on the weather basis)
     basis: str             # "weather" | "weekday"
@@ -142,12 +146,14 @@ class HvacJudgement:
     expected_kwh: float      # sum of the present parts' centers
     temp_f: float | None     # target day's mean outdoor temperature
     result: AnomalyResult    # is_anomalous = any part counted AND material(combined_kwh)
+    total: PartJudgement | None = None   # heating weather only; space and hot_water are then None
 
 
 def combine_hvac(space: PartJudgement | None, hot_water: PartJudgement | None, rate: float,
                  floor_usd: float = MATERIALITY_FLOOR_USD,
-                 temp_f: float | None = None) -> HvacJudgement:
-    parts = [p for p in (space, hot_water) if p is not None]
+                 temp_f: float | None = None,
+                 total: PartJudgement | None = None) -> HvacJudgement:
+    parts = [p for p in (space, hot_water, total) if p is not None]
     counted = [p for p in parts if p.result.is_anomalous]
     combined = sum(p.excess_kwh for p in counted)
     expected = sum(p.baseline.median for p in parts)
@@ -156,15 +162,43 @@ def combine_hvac(space: PartJudgement | None, hot_water: PartJudgement | None, r
     pct = abs(combined) / expected * 100.0 if expected > 0 else None
     result = AnomalyResult(is_anomalous=bool(counted) and material(combined, rate, floor_usd),
                            z=z, pct=pct)
-    return HvacJudgement(space, hot_water, combined, expected, temp_f, result)
+    return HvacJudgement(space, hot_water, combined, expected, temp_f, result, total)
+
+
+def heating_weather(temp_f: float | None) -> bool:
+    """True when a day's mean outdoor temperature makes the hot-water label unreliable."""
+    return temp_f is not None and temp_f <= HEATING_WEATHER_MAX_F
+
+
+def judge_hvac_total(target: date, hvac_daily: dict[date, float],
+                     hot_water_daily: dict[date, float], temps: dict[date, float], rate: float,
+                     floor_usd: float = MATERIALITY_FLOOR_USD) -> HvacJudgement | None:
+    """All HVAC (space + hot water) against similar-temperature days, or the weekday baseline
+    when there are too few. Sample days need a hot-water value only as proof the day was
+    recorded in full."""
+    value = hvac_daily.get(target, 0.0)
+    eligible = {d for d in hvac_daily if d in hot_water_daily}
+    baseline = weather_matched_baseline(
+        [hvac_daily[d] for d in similar_temp_days(target, temps, eligible)])
+    basis = "weather"
+    if baseline is None:
+        samples = [hvac_daily[d] for d in trailing_same_weekday_dates(target, 8) if d in hvac_daily]
+        if not category_coverage_ok(len(samples)):
+            return None
+        baseline, basis = compute_baseline(samples), "weekday"
+    return combine_hvac(None, None, rate, floor_usd, temp_f=temps.get(target),
+                        total=judge_part("total", value, baseline, basis))
 
 
 def judge_hvac(target: date, hvac_daily: dict[date, float], hot_water_daily: dict[date, float],
                temps: dict[date, float], rate: float,
                floor_usd: float = MATERIALITY_FLOOR_USD) -> HvacJudgement | None:
-    """None when the target day has no hot-water value, or when either part lacks enough
+    """In heating weather, total HVAC is judged (judge_hvac_total). Otherwise space and hot
+    water are judged apart: None when the target day has no hot-water value, or when either part lacks enough
     samples (judging one part alone would leave the other's usage unjudged); the caller then
     judges HVAC as a whole on the weekday baseline (plus floor)."""
+    if heating_weather(temps.get(target)):
+        return judge_hvac_total(target, hvac_daily, hot_water_daily, temps, rate, floor_usd)
     if target not in hot_water_daily:
         return None
     sample_dates = trailing_same_weekday_dates(target, 8)

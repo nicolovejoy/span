@@ -382,10 +382,11 @@ class CombineHvacTest(unittest.TestCase):
 
 
 def hvac_fixture(target, similar=((3, 10.0), (5, 11.0), (10, 10.0), (20, 12.0), (30, 11.0)),
-                 target_space=16.8, target_hw=11.5):
+                 target_space=16.8, target_hw=11.5, temp=66.0):
     """61 days ending at `target`. Default day: 60F, space 3.0 kWh. Hot water alternates
     4/5 by week, so the 8 same-weekday samples are HW-like (median 4.5). `similar` lists
-    (days_before_target, space_kwh) at 43F; the target is 43F."""
+    (days_before_target, space_kwh) at `temp`, the target's temperature too: 66F is warm
+    (hot water judged separately), 43F is heating weather (total HVAC judged)."""
     hvac, hw, temps = {}, {}, {}
     for k in range(60, 0, -1):
         d = target - timedelta(days=k)
@@ -395,8 +396,8 @@ def hvac_fixture(target, similar=((3, 10.0), (5, 11.0), (10, 10.0), (20, 12.0), 
     for k, space in similar:
         d = target - timedelta(days=k)
         hvac[d] = hw[d] + space
-        temps[d] = 43.0
-    hw[target], hvac[target], temps[target] = target_hw, target_hw + target_space, 43.0
+        temps[d] = temp
+    hw[target], hvac[target], temps[target] = target_hw, target_hw + target_space, temp
     return hvac, hw, temps
 
 
@@ -414,7 +415,8 @@ class JudgeHvacTest(unittest.TestCase):
         self.assertAlmostEqual(j.hot_water.baseline.median, 4.5)
         self.assertAlmostEqual(j.combined_kwh, 13.0)
         self.assertTrue(j.result.is_anomalous)
-        self.assertEqual(j.temp_f, 43.0)
+        self.assertEqual(j.temp_f, 66.0)
+        self.assertIsNone(j.total)
 
     def test_fewer_than_three_similar_days_falls_back_to_weekday(self):
         hvac, hw, temps = hvac_fixture(self.T, similar=((3, 10.0), (5, 11.0)))
@@ -463,6 +465,62 @@ class JudgeHvacTest(unittest.TestCase):
         del hvac[self.T]
         j = rb.judge_hvac(self.T, hvac, hw, temps, RATE)
         self.assertAlmostEqual(j.space.value, -11.5)
+
+
+class JudgeHvacHeatingWeatherTest(unittest.TestCase):
+    """At or below 58F the hot-water label cannot be trusted, so total HVAC is judged."""
+    T = date(2026, 11, 19)
+
+    def judge(self, edit=None, **kw):
+        hvac, hw, temps = hvac_fixture(self.T, **{"temp": 43.0, **kw})
+        if edit:
+            edit(hvac, hw, temps)
+        return rb.judge_hvac(self.T, hvac, hw, temps, RATE)
+
+    def test_total_is_judged_against_similar_days(self):
+        j = self.judge()
+        self.assertIsNone(j.space)
+        self.assertIsNone(j.hot_water)
+        self.assertEqual((j.total.name, j.total.basis, j.total.baseline.n), ("total", "weather", 5))
+        self.assertAlmostEqual(j.total.value, 28.3)
+        self.assertAlmostEqual(j.combined_kwh, 28.3 - j.total.baseline.median)
+        self.assertTrue(j.result.is_anomalous)
+
+    def test_mislabelled_heating_does_not_alert(self):
+        # Same total as a similar day, but nearly all of it labelled hot water.
+        total = self.judge().total.baseline.median
+        j = self.judge(target_hw=total - 0.5, target_space=0.5)
+        self.assertEqual(j.combined_kwh, 0.0)
+        self.assertFalse(j.result.is_anomalous)
+
+    def test_threshold_matches_the_classifier(self):
+        import hvac_modes
+        self.assertEqual(rb.HEATING_WEATHER_MAX_F, hvac_modes.HEAT_MAX_TEMP_F)
+
+    def test_threshold_is_inclusive(self):
+        self.assertIsNotNone(self.judge(temp=58.0, similar=((3, 10.0),)).total)
+        self.assertIsNone(self.judge(temp=58.1, similar=((3, 10.0),)).total)
+
+    def test_target_without_hot_water_is_still_judged(self):
+        def drop(hvac, hw, temps):
+            del hw[self.T]
+        self.assertEqual(self.judge(drop).total.basis, "weather")
+
+    def test_too_few_similar_days_falls_back_to_weekday_total(self):
+        j = self.judge(similar=((3, 10.0), (5, 11.0)))
+        self.assertEqual((j.total.basis, j.total.baseline.n), ("weekday", 8))
+        self.assertAlmostEqual(j.total.baseline.median, 7.5)
+
+    def test_unjudgeable_returns_none(self):
+        def drop(hvac, hw, temps):
+            for w in (1, 2, 3):
+                del hvac[self.T - timedelta(weeks=w)]
+        self.assertIsNone(self.judge(drop, similar=()))
+
+    def test_floor_still_applies(self):
+        j = self.judge(target_hw=5.0, target_space=18.0)   # +7.6 kWh or so, under $1.50
+        self.assertTrue(j.total.result.is_anomalous)
+        self.assertFalse(j.result.is_anomalous)
 
 
 if __name__ == "__main__":

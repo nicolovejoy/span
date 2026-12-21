@@ -48,7 +48,7 @@ T = date(2026, 11, 19)   # Thursday
 
 
 def rows_fixture(target=T, similar=((3, 10.0), (5, 11.0), (10, 10.0), (20, 12.0), (30, 11.0)),
-                 target_space=16.8, target_hw=11.5, lights=None):
+                 target_space=16.8, target_hw=11.5, lights=None, temp=66.0):
     """Same shape as test_report_baseline.hvac_fixture, as counter rows on the
     "Heat pump" circuit (HVAC). `lights`: optional (target value) with weekday
     samples WK on "Lights / Downstairs"."""
@@ -59,9 +59,9 @@ def rows_fixture(target=T, similar=((3, 10.0), (5, 11.0), (10, 10.0), (20, 12.0)
         temps[d] = 60.0
         space = dict(similar).get(k, 3.0)
         if k in dict(similar):
-            temps[d] = 43.0
+            temps[d] = temp
         rows.append(("Heat pump", d, hw[d] + space))
-    hw[target], temps[target] = target_hw, 43.0
+    hw[target], temps[target] = target_hw, temp
     rows.append(("Heat pump", target, target_hw + target_space))
     if lights is not None:
         for d, v in zip(rb.trailing_same_weekday_dates(target, 8), [9, 10, 11, 10, 9, 11, 10, 9]):
@@ -219,7 +219,7 @@ class HvacEmailCopyTest(unittest.TestCase):
         self.assertEqual(subject, "⚡ HVAC 13.0 kWh above expected ($1.61)")
         self.assertIn("HVAC used 28.3 kWh, 13.0 kWh more than expected ($1.61).", text)
         self.assertIn("16.8 kWh vs an average 10.8 kWh on 5 days at similar temperature "
-                      "(within 3°F of 43°F, last 60 days) — unusual.", text)
+                      "(within 3°F of 66°F, last 60 days) — unusual.", text)
         self.assertIn("Hot water: 11.5 kWh vs a normal 4.5 kWh for a Thursday — unusual.", text)
         self.assertNotIn("for a Thursday (", text.split("Hot water")[0])
 
@@ -235,6 +235,23 @@ class HvacEmailCopyTest(unittest.TestCase):
         self.assertTrue(j.result.is_anomalous)
         _, html = dr.render_anomaly_email(T, alerts, {}, hvac=j)
         self.assertIn("within the normal range, not counted", html_to_text(html))
+
+    def test_cold_day_compares_the_total_and_shows_no_split(self):
+        alerts, j = self._alert(temp=43.0)
+        _, html = dr.render_anomaly_email(
+            T, alerts, {}, hvac=j, mode_split={"heat": 2.0, "cool": 0.0, "hot_water": 20.0})
+        text = html_to_text(html)
+        self.assertIn(f"All HVAC: 28.3 kWh vs an average {j.total.baseline.median:.1f} kWh on 5 days "
+                      "at similar temperature (within 3°F of 43°F, last 60 days) — unusual.", text)
+        self.assertIn("Heat + hot water 22.0 kWh that day", text)
+        self.assertNotIn("Hot water:", text)
+        self.assertNotIn("Hot water 20.0", text)
+
+    def test_cold_day_weekday_fallback_wording(self):
+        alerts, j = self._alert(temp=43.0, similar=((3, 10.0), (5, 11.0)))
+        _, html = dr.render_anomaly_email(T, alerts, {}, hvac=j)
+        self.assertIn("All HVAC: 28.3 kWh vs a normal 7.5 kWh for a Thursday "
+                      "(too few days at similar temperature to compare)", html_to_text(html))
 
     def test_day_n_suffix_still_applies(self):
         alerts, j = self._alert()
