@@ -18,6 +18,7 @@ export const MODE_COLOR: Record<Mode, string> = {
 export const EVENT_COLOR: Record<EventKind, string> = {
   bath: "#14b8a6",
   charge: "#3b82f6",
+  dryer: "#ec4899",
 };
 
 export function layoutBlocks<T extends { fromMs: number; toMs: number }>(

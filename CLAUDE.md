@@ -56,6 +56,9 @@ directory later means editing the unit and `systemctl daemon-reload` first.
     wrote sessions at first sight and never updated them, so `charge_event` carried ~40% of the
     charger's energy. `--backfill --days N` rebuilds from raw.) The car is an Ioniq 5 (no app);
     "Tesla Car Charger" is just SPAN's circuit label.
+  - `laundry_detector.py` + pure `laundry.py` - Dryer runs from `|panel.feedthrough_power_w|` into
+    `dryer_event` (same loop / `--backfill --days N` pattern as the charge detector). Runs under
+    1 kWh are short top-ups: stored, shown in the explorer, not counted as loads in the weekly email.
   - `influx_tasks/*.flux` - the `circuit_5m` / `circuit_1h` rollup tasks. The counter branch
     sums only *plausible* steps of SPAN's cumulative meter (previous reading non-zero, step ≤
     10 kWh + 50 kW × elapsed): a panel restart on 2026-10-26 read 0 on every circuit for ~20 min

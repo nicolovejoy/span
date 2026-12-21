@@ -91,6 +91,22 @@ describe("influx query retry", () => {
     expect(state.calls).toBe(2);
   });
 
+  it("reads bath, charge and dryer events with their own power fields", async () => {
+    const row = (m: string, extra: object) => ({
+      _time: "2026-11-23T01:00:00Z", _measurement: m, duration_min: 30, energy_kwh: 1, ...extra,
+    });
+    state.script = [{
+      rows: [
+        row("bath_event", { hp_max_power_w: 3400 }),
+        row("charge_event", { max_power_w: 9600 }),
+        row("dryer_event", { max_power_w: 5650 }),
+      ],
+    }];
+    const events = await influx.queryEvents(F, T);
+    expect(events.map((e) => [e.kind, e.maxW])).toEqual([["bath", 3400], ["charge", 9600], ["dryer", 5650]]);
+    expect(state.fluxes.some((f) => f.includes('"dryer_event"'))).toBe(true);
+  });
+
   it("does not retry an HTTP status error", async () => {
     state.script = [{ throwErr: Object.assign(new Error("503"), { name: "HttpError", statusCode: 503 }) }];
     await expect(influx.queryDailyBathKwh(F, T)).rejects.toThrow("503");

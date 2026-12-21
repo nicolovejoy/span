@@ -34,8 +34,8 @@ function Swatch({ kind }: { kind: ListRow["kind"] }) {
   const style =
     kind === "bath"
       ? { border: `1.5px solid ${EVENT_COLOR.bath}` }
-      : kind === "charge"
-        ? { background: EVENT_COLOR.charge, opacity: 0.6 }
+      : kind === "charge" || kind === "dryer"
+        ? { background: EVENT_COLOR[kind], opacity: 0.6 }
         : kind === "ambiguous"
           ? { background: `repeating-linear-gradient(45deg, ${MODE_COLOR.ambiguous} 0 2px, transparent 2px 4px)` }
           : { background: MODE_COLOR[kind] };

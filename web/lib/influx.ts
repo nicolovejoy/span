@@ -620,7 +620,7 @@ from(bucket: "${BUCKET}")
 }
 
 /**
- * bath_event + charge_event overlapping [fromMs, toMs). Point time is the
+ * bath_event, charge_event and dryer_event overlapping [fromMs, toMs). Point time is the
  * event start; duration_min gives the end. The range starts 24h early so an
  * event that began before the window but runs into it is included.
  */
@@ -628,7 +628,7 @@ export async function queryEvents(fromMs: number, toMs: number): Promise<EventIt
   const flux = `
 from(bucket: "${BUCKET}")
   |> range(start: ${fluxDate(fromMs - 24 * 3600_000)}, stop: ${fluxDate(toMs)})
-  |> filter(fn: (r) => r._measurement == "bath_event" or r._measurement == "charge_event")
+  |> filter(fn: (r) => r._measurement == "bath_event" or r._measurement == "charge_event" or r._measurement == "dryer_event")
   |> pivot(rowKey: ["_time", "_measurement"], columnKey: ["_field"], valueColumn: "_value")
   |> sort(columns: ["_time"])
 `;
@@ -639,7 +639,7 @@ from(bucket: "${BUCKET}")
     if (endMs <= fromMs) continue;
     const bath = o._measurement === "bath_event";
     out.push({
-      kind: bath ? "bath" : "charge",
+      kind: bath ? "bath" : o._measurement === "dryer_event" ? "dryer" : "charge",
       fromMs: startMs,
       toMs: endMs,
       kwh: Number(o.energy_kwh) || 0,

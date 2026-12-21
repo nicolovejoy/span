@@ -25,6 +25,7 @@ from statistics import median
 HEATER_W = 3000         # at or above this the heating element is on
 JOIN_GAP_MIN = 6        # heater off for less than this is still the same run
 MIN_HEATER_MIN = 1.5    # total heater-on time that makes a run
+LOAD_MIN_KWH = 1.0      # a run at or above this is a load; below, a short top-up
 
 BASELINE_MIN = 10       # baseline window on each side of a run
 POST_SKIP_MIN = 5       # the drum cools the load down for ~5 min after the heat

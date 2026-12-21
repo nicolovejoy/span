@@ -9,6 +9,7 @@ import {
   groupModeRuns,
   INTERVAL_MS,
   LIST_CAP,
+  MODE_LABEL,
   zoomWindow,
   type EventItem,
   type EventsPayload,
@@ -67,6 +68,8 @@ describe("groupModeRuns", () => {
 const bath: EventItem = { kind: "bath", fromMs: T0 + 10 * 60_000, toMs: T0 + 40 * 60_000, kwh: 3.9, costDollars: 0.45, meanW: 2500, maxW: 3400, auxActive: false };
 const charge: EventItem = { kind: "charge", fromMs: T0 + 6 * 3600_000, toMs: T0 + 9 * 3600_000, kwh: 31.4, costDollars: 3.64, meanW: 8000, maxW: 9600 };
 
+const dryer: EventItem = { kind: "dryer", fromMs: T0 + 10 * 3600_000, toMs: T0 + 10 * 3600_000 + 45 * 60_000, kwh: 3.1, costDollars: 0.38, meanW: 4200, maxW: 5650 };
+
 describe("bathsWithin", () => {
   it("returns baths overlapping the run and ignores charges", () => {
     expect(bathsWithin({ fromMs: T0, toMs: T0 + 3600_000 }, [bath, charge])).toEqual([bath]);
@@ -93,6 +96,12 @@ describe("buildListRows", () => {
     expect(rows[1].detail).toBe("HP max 3.4 kW, aux off");
     expect(rows[1].costDollars).toBe(0.45);
     expect(rows[2].detail).toBe("9.6 kW peak");
+  });
+
+  it("lists a dryer run with its peak and stored cost", () => {
+    const { rows } = buildListRows({ ...payload, events: [bath, charge, dryer] }, cost);
+    expect(rows.at(-1)).toMatchObject({ kind: "dryer", kwh: 3.1, costDollars: 0.38, detail: "5.7 kW peak" });
+    expect(MODE_LABEL.dryer).toBe("Dryer");
   });
 
   it("uses stored cost for events, computed cost for mode runs", () => {
