@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { HOUSE_LAYER_ORDER, LAYER_ORDER, combinePeriodEnergy, deriveLayers, type PeriodEnergy } from "./trendLayers";
 
-const zeroModes = { heat: 0, cool: 0, hotWater: 0, idle: 0, ambiguous: 0 };
+const zeroModes = { heat: 0, cool: 0, hotWater: 0, heatHotWater: 0, idle: 0, ambiguous: 0 };
 
 function energy(p: Partial<Omit<PeriodEnergy, "modes">> & { modes?: Partial<PeriodEnergy["modes"]> }): PeriodEnergy {
   return {
@@ -48,7 +48,7 @@ describe("deriveLayers", () => {
 
   it("orders the house layers bottom to top without the car", () => {
     expect(HOUSE_LAYER_ORDER).toEqual([
-      "hvacUnsplit", "heat", "cool", "hotWater", "hvacOther", "lights", "appliances", "rest",
+      "hvacUnsplit", "heat", "heatHotWater", "cool", "hotWater", "hvacOther", "lights", "appliances", "rest",
     ]);
   });
 
@@ -65,6 +65,16 @@ describe("deriveLayers", () => {
     expect(l.residualKwh).toBe(0);
     expect(l.hvacOther).toBe(100);
     expect(l.heat + l.cool + l.hotWater + l.hvacOther).toBe(300);
+  });
+
+  it("keeps cold days' heat + hot water as its own layer, inside the HVAC total", () => {
+    const l = deriveLayers(
+      energy({ categories: { HVAC: 100 }, modes: { heat: 10, hotWater: 5, heatHotWater: 70, idle: 5, ambiguous: 10 } }),
+    );
+    expect(l.heatHotWater).toBe(70);
+    expect(l.detail.unclassified).toBe(10);
+    expect(l.residualKwh).toBe(0);
+    expect(sumLayers(l)).toBe(100);
   });
 
   it("clamps unclassified at 0 when modes exceed the circuit", () => {
@@ -102,7 +112,7 @@ describe("deriveLayers", () => {
 
   it("orders layers bottom to top", () => {
     expect(LAYER_ORDER).toEqual([
-      "hvacUnsplit", "heat", "cool", "hotWater", "hvacOther", "car", "lights", "appliances", "rest",
+      "hvacUnsplit", "heat", "heatHotWater", "cool", "hotWater", "hvacOther", "car", "lights", "appliances", "rest",
     ]);
   });
 });
@@ -139,7 +149,7 @@ describe("combinePeriodEnergy", () => {
     expect(e.controlsKwh).toBe(20);
     expect(e.preSplitHvacKwh).toBe(40);
     expect(e.categories).toEqual({ HVAC: 260, Car: 10, Unmonitored: 2 });
-    expect(e.modes).toEqual({ heat: 10, cool: 1, hotWater: 5, idle: 2, ambiguous: 0.5 });
+    expect(e.modes).toEqual({ heat: 10, cool: 1, hotWater: 5, heatHotWater: 0, idle: 2, ambiguous: 0.5 });
     expect(e.bathKwh).toBe(4);
   });
 
@@ -152,6 +162,6 @@ describe("combinePeriodEnergy", () => {
     });
     expect(e.preSplitHvacKwh).toBe(400);
     expect(e.categories).toEqual({ Lights: 9 });
-    expect(e.modes).toEqual({ heat: 0, cool: 0, hotWater: 0, idle: 0, ambiguous: 0 });
+    expect(e.modes).toEqual({ heat: 0, cool: 0, hotWater: 0, heatHotWater: 0, idle: 0, ambiguous: 0 });
   });
 });

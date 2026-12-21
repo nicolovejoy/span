@@ -238,6 +238,12 @@ subagent. The list below is near-term mechanics; the roadmap explains ordering a
   water) vs days within +-3F in the previous 60 (weekday fallback under 3) plus hot water vs the
   weekday baseline; summed signed, floor on the sum (`report_baseline.judge_hvac`). Backtest
   (`pi/tools/alert_backtest.py`) 09-24..11-22: 2 alerts, 10-26 and 11-19 (HVAC; old rule: 20 days).
+  **Days averaging <=58F (built 2026-12-21, branch `cold-weather-hvac-alert`, not deployed):** the
+  classifier labels space heating as hot water, so the alert judges total HVAC vs similar-temperature
+  days (`judge_hvac_total`), and the emails and `/trends` show "Heat + hot water" as one number
+  (`mode_kwh`, `web/lib/heatingWeather.ts`). Backtest 09-24..12-20: 0 alerts (was 5, all +6..11 kWh
+  vs similar days; a cold day fires at about +12). The explorer's breakdown rows and events lane still
+  show the raw labels.
   June: none; the 06-14 heat-pump fault was +6.3 kWh ($0.78), not unusual, so usage alerts miss it.
   Nico declined a separate fault rule (aux heat on a warm day) 2026-11-23; don't re-raise.
   Also merged 2026-11-23: the `/trends` car split and a one-retry-on-ECONNRESET in `web/lib/influx.ts`.

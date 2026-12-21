@@ -18,7 +18,7 @@ function barWith(o: { house: number; car: number; elapsedDays?: number; calendar
     layers: deriveLayers({
       categories: { Lights: o.house, Car: o.car },
       preSplitHvacKwh: 0,
-      modes: { heat: 0, cool: 0, hotWater: 0, idle: 0, ambiguous: 0 },
+      modes: { heat: 0, cool: 0, hotWater: 0, heatHotWater: 0, idle: 0, ambiguous: 0 },
       bathKwh: 0,
       controlsKwh: 0,
     }),

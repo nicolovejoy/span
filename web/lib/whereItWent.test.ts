@@ -16,7 +16,7 @@ function bar(key: string, cats: Record<string, number>, pre = 0): TrendBar {
     layers: deriveLayers({
       categories: cats,
       preSplitHvacKwh: pre,
-      modes: { heat: 50, cool: 0, hotWater: 20, idle: 5, ambiguous: 0 },
+      modes: { heat: 50, cool: 0, hotWater: 20, heatHotWater: 0, idle: 5, ambiguous: 0 },
       bathKwh: 4,
       controlsKwh: 0,
     }),

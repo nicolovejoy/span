@@ -6,6 +6,7 @@
   /* /trends stack layers (validated pairs; spec 2026-10-26-trends-view-design) */
   --trend-hvacUnsplit: #7d8580;
   --trend-heat: #eb6834;
+  --trend-heatHotWater: #b8452f;
   --trend-cool: #2a78d6;
   --trend-hotWater: #e87ba4;
   --trend-hvacOther: #cfd4d1;
@@ -30,6 +31,7 @@
     --foreground: #ededed;
     --trend-hvacUnsplit: #8a928d;
     --trend-heat: #d95926;
+    --trend-heatHotWater: #a63c28;
     --trend-cool: #3987e5;
     --trend-hotWater: #d55181;
     --trend-hvacOther: #454c48;

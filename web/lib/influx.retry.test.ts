@@ -55,8 +55,10 @@ const T = Date.parse("2026-11-23T06:00:00Z");
 
 const callers: Array<[string, () => Promise<unknown>]> = [
   ["queryLastPointTime", () => influx.queryLastPointTime("collector_poll", "panel_age_ms", "1h")],
-  ["queryBathKwh", () => influx.queryBathKwh(F, T)],
+  ["queryDailyBathKwh", () => influx.queryDailyBathKwh(F, T)],
   ["queryHvacModeFieldSums", () => influx.queryHvacModeFieldSums(F, T)],
+  ["queryDailyHvacModeSums", () => influx.queryDailyHvacModeSums(F, T)],
+  ["queryDailyTempF", () => influx.queryDailyTempF(F, T)],
   ["queryHvacModeIntervals", () => influx.queryHvacModeIntervals(F, T)],
   ["queryEvents", () => influx.queryEvents(F, T)],
   [
@@ -91,7 +93,7 @@ describe("influx query retry", () => {
 
   it("does not retry an HTTP status error", async () => {
     state.script = [{ throwErr: Object.assign(new Error("503"), { name: "HttpError", statusCode: 503 }) }];
-    await expect(influx.queryBathKwh(F, T)).rejects.toThrow("503");
+    await expect(influx.queryDailyBathKwh(F, T)).rejects.toThrow("503");
     expect(state.calls).toBe(1);
   });
 
@@ -99,13 +101,13 @@ describe("influx query retry", () => {
     state.script = [
       { throwErr: Object.assign(new Error("timed out"), { name: "RequestTimedOutError" }) },
     ];
-    await expect(influx.queryBathKwh(F, T)).rejects.toThrow("timed out");
+    await expect(influx.queryDailyBathKwh(F, T)).rejects.toThrow("timed out");
     expect(state.calls).toBe(1);
   });
 
   it("gives up after one retry", async () => {
     state.script = [{ throwErr: reset() }, { throwErr: reset() }];
-    await expect(influx.queryBathKwh(F, T)).rejects.toThrow("ECONNRESET");
+    await expect(influx.queryDailyBathKwh(F, T)).rejects.toThrow("ECONNRESET");
     expect(state.calls).toBe(2);
   });
 });

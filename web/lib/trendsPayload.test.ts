@@ -6,7 +6,7 @@ const nowMs = Date.parse("2026-10-26T19:00:00-07:00");
 const flat: PeriodEnergy = {
   categories: { HVAC: 100, Car: 10 },
   preSplitHvacKwh: 0,
-  modes: { heat: 50, cool: 0, hotWater: 20, idle: 5, ambiguous: 5 },
+  modes: { heat: 50, cool: 0, hotWater: 20, heatHotWater: 0, idle: 5, ambiguous: 5 },
   bathKwh: 1,
   controlsKwh: 0,
 };
@@ -35,7 +35,7 @@ describe("trendsPayload", () => {
     warn.mockClear();
     await trendsPayload({ grain: "year", endKey: null }, nowMs, async () => ({
       ...flat,
-      modes: { heat: 50, cool: 0, hotWater: 20, idle: 5, ambiguous: 23 },
+      modes: { heat: 50, cool: 0, hotWater: 20, heatHotWater: 0, idle: 5, ambiguous: 23 },
     }));
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
