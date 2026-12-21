@@ -471,17 +471,41 @@ from(bucket: "${BUCKET}")
   return sums;
 }
 
-/** Sum of bath_event.energy_kwh for events starting in [fromMs, toMs). */
-export async function queryBathKwh(fromMs: number, toMs: number): Promise<number> {
+/** One daily aggregate per Pacific day of [fromMs, toMs), stamped at the day's start. */
+async function queryDaily(fromMs: number, toMs: number, filter: string, fn: "sum" | "mean") {
   const flux = `
+import "timezone"
+option location = timezone.location(name: "America/Los_Angeles")
+
 from(bucket: "${BUCKET}")
   |> range(start: ${fluxDate(fromMs)}, stop: ${fluxDate(toMs)})
-  |> filter(fn: (r) => r._measurement == "bath_event" and r._field == "energy_kwh")
-  |> group()
-  |> sum()
+  |> filter(fn: (r) => ${filter})
+  |> group(columns: ["_field"])
+  |> aggregateWindow(every: 1d, fn: ${fn}, createEmpty: false, timeSrc: "_start")
 `;
-  const rows = await queryRows(flux);
-  return Number(rows[0]?._value) || 0;
+  return (await queryRows(flux)).map((o) => ({
+    day: String(o._time),
+    key: String(o._field),
+    value: Number(o._value) || 0,
+  }));
+}
+
+const HVAC_FIELD_FILTER = ["heat", "cool", "hot_water", "idle", "ambiguous"]
+  .map((m) => `r._field == "energy_${m}_kwh"`)
+  .join(" or ");
+
+/** hvac_mode kWh by Pacific day and field (`key`). */
+export const queryDailyHvacModeSums = (fromMs: number, toMs: number) =>
+  queryDaily(fromMs, toMs, `r._measurement == "hvac_mode" and (${HVAC_FIELD_FILTER})`, "sum");
+
+/** bath_event kWh by Pacific day. */
+export const queryDailyBathKwh = (fromMs: number, toMs: number) =>
+  queryDaily(fromMs, toMs, `r._measurement == "bath_event" and r._field == "energy_kwh"`, "sum");
+
+/** Mean outdoor °F by Pacific day. */
+export async function queryDailyTempF(fromMs: number, toMs: number): Promise<Map<string, number>> {
+  const rows = await queryDaily(fromMs, toMs, `r._measurement == "weather" and r._field == "temp_f"`, "mean");
+  return new Map(rows.map((r) => [r.day, r.value]));
 }
 
 async function runEnergyFlux(flux: string): Promise<EnergyRow[]> {

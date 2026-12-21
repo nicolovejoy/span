@@ -838,14 +838,22 @@ def build_weekly_context(query_api, week_start: date) -> WeeklyContext:
     month_trend = [(ms, {**month_totals(day_cat, ms), "Unmonitored": unmon_month(ms)})
                    for ms in trailing12_month_starts + [target_month_start]]
 
+    try:
+        day_temps = query_daily_temps_f(query_api, *(
+            flux_ts(local_day_utc_range(d)[0])
+            for d in (last_week_start, week_start + timedelta(days=7))))
+    except Exception as e:
+        logger.warning(f"daily weather query failed, heat / hot-water split left as labelled: {e}")
+        day_temps = {}
+
     hvac_modes: dict[str, float] = {}
     hvac_modes_prev: dict[str, float] = {}
     try:
         this_start, this_stop = (flux_ts(local_day_utc_range(d)[0])
                                  for d in (week_start, week_start + timedelta(days=7)))
         prev_start = flux_ts(local_day_utc_range(last_week_start)[0])
-        hvac_modes = mode_kwh(query_hvac_mode_intervals(query_api, this_start, this_stop))
-        hvac_modes_prev = mode_kwh(query_hvac_mode_intervals(query_api, prev_start, this_start))
+        hvac_modes = mode_kwh(query_hvac_mode_intervals(query_api, this_start, this_stop), day_temps)
+        hvac_modes_prev = mode_kwh(query_hvac_mode_intervals(query_api, prev_start, this_start), day_temps)
     except Exception as e:
         logger.warning(f"hvac_mode query failed, omitting heat-pump split: {e}")
         hvac_modes, hvac_modes_prev = {}, {}
@@ -1452,14 +1460,20 @@ def render_outdoor_line(ctx: WeeklyContext) -> str:
 HVAC_MODES = ("heat", "cool", "hot_water", "idle", "ambiguous")
 
 
-def mode_kwh(intervals: list[dict]) -> dict[str, float]:
-    """Pure: kWh per hvac_mode over `intervals`. Always returns all five modes
-    (0.0 when absent); unknown modes are ignored."""
-    out = {m: 0.0 for m in HVAC_MODES}
+def mode_kwh(intervals: list[dict], temps: dict[date, float] | None = None) -> dict[str, float]:
+    """Pure: kWh per hvac_mode over `intervals`. Always returns every mode (0.0 when
+    absent); unknown modes are ignored. On Pacific days whose mean in `temps` is heating
+    weather, heat and hot water go to "heat_hot_water": the classifier can't tell them
+    apart there. Days without a temperature keep the split."""
+    out = {m: 0.0 for m in (*HVAC_MODES, "heat_hot_water")}
     for i in intervals:
         mode = i.get("mode")
-        if mode in out:
-            out[mode] += i.get("energy_kwh") or 0.0
+        if mode not in HVAC_MODES:
+            continue
+        if (temps and mode in ("heat", "hot_water")
+                and rb.heating_weather(temps.get(i["start"].astimezone(LOCAL_TZ).date()))):
+            mode = "heat_hot_water"
+        out[mode] += i.get("energy_kwh") or 0.0
     return out
 
 
@@ -1470,19 +1484,32 @@ def render_hvac_split_block(ctx: WeeklyContext) -> str:
     total = sum(cur.values())
     if total == 0:
         return ""
-    rows = [("Heat", ("heat",)), ("Cool", ("cool",)), ("Hot water", ("hot_water",)),
-            ("Other", ("idle", "ambiguous"))]
+    rows = [("Heat", ("heat",)), ("Heat + hot water", ("heat_hot_water",)), ("Cool", ("cool",)),
+            ("Hot water", ("hot_water",)), ("Other", ("idle", "ambiguous"))]
+    merged = bool(cur.get("heat_hot_water") or prev.get("heat_hot_water"))
+
+    def shown(keys) -> bool:
+        if keys == ("heat_hot_water",):
+            return merged
+        if merged and keys in (("heat",), ("hot_water",)):   # no warm days to split
+            return any(cur.get(k) or prev.get(k) for k in keys)
+        return True
     body = []
     for label, keys in rows:
+        if not shown(keys):
+            continue
         this_kwh = sum(cur.get(k, 0.0) for k in keys)
         last_kwh = sum(prev.get(k, 0.0) for k in keys)
         body.append(f'<tr><td>{label}</td><td>{this_kwh:.1f}</td>'
                     f'<td>{this_kwh / total * 100:.0f}%</td><td>{last_kwh:.1f}</td></tr>')
+    note = (f'\n<p style="font-size:13px;color:#666;">On days averaging '
+            f'{rb.HEATING_WEATHER_MAX_F:.0f}&deg;F or below, heating and hot water can&rsquo;t be '
+            f'told apart, so they are one number.</p>') if merged else ""
     return f'''<h3>Heat pump by mode</h3>
 <table class="summary">
 <tr><th>Mode</th><th>kWh this week</th><th>% of total</th><th>kWh last week</th></tr>
 {"".join(body)}
-</table>'''
+</table>{note}'''
 
 
 def render_explore_links(ctx: WeeklyContext) -> str:

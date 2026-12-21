@@ -14,6 +14,7 @@ const monthOnly = new Intl.DateTimeFormat("en-US", { timeZone: TZ, month: "short
 export const LAYER_LABELS: Record<LayerKey, string> = {
   hvacUnsplit: "HVAC (not split)",
   heat: "Heating",
+  heatHotWater: "Heating + hot water",
   cool: "Cooling",
   hotWater: "Hot water",
   hvacOther: "HVAC controls, standby + unclassified",
@@ -27,6 +28,7 @@ export const LAYER_LABELS: Record<LayerKey, string> = {
 export const PANEL_LABELS = {
   hvacUnsplit: "HVAC (not split)",
   heat: "Heating",
+  heatHotWater: "Heating + hot water",
   cool: "Cooling",
   hotWater: "Hot water",
   unclassified: "Unclassified HVAC",
@@ -56,6 +58,7 @@ export const COPY = {
   carActualSoFar: "Car, actual so far",
   carLine: (kwh: string, usd: string) => `Car charging: ${kwh} · ${usd}. Not in the house figures.`,
   bathsSubline: (baths: string) => `baths ${baths} · showers not detected yet`,
+  heatHotWaterSubline: "days averaging 58°F or below, when the two can't be told apart",
   partialFootnote: "* partial period",
   projectedTag: "projected",
   actualSoFar: "Actual so far",

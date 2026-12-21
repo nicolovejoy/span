@@ -11,7 +11,7 @@ export type PanelKey = keyof typeof PANEL_LABELS;
 export type PanelRow = { key: PanelKey; kwh: number; value: number; share: number };
 
 const ORDER: Exclude<PanelKey, "baseCharge" | "car">[] = [
-  "hvacUnsplit", "heat", "cool", "hotWater", "unclassified", "controls", "standby",
+  "hvacUnsplit", "heat", "heatHotWater", "cool", "hotWater", "unclassified", "controls", "standby",
   "lights", "appliances", "other", "unmonitored",
 ];
 
@@ -25,6 +25,7 @@ export function panelRows(periods: TrendBar[], unit: TrendUnit) {
     const l = p.layers;
     kwh.hvacUnsplit += l.hvacUnsplit;
     kwh.heat += l.heat;
+    kwh.heatHotWater += l.heatHotWater;
     kwh.cool += l.cool;
     kwh.hotWater += l.hotWater;
     kwh.unclassified += l.detail.unclassified;

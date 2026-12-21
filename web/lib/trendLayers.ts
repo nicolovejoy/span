@@ -16,7 +16,8 @@ export type PeriodEnergy = {
   categories: Record<string, number>;
   /** HVAC circuit kWh before HVAC_SPLIT_START_MS. */
   preSplitHvacKwh: number;
-  modes: { heat: number; cool: number; hotWater: number; idle: number; ambiguous: number };
+  /** heatHotWater: both, on days too cold to tell them apart (lib/heatingWeather). */
+  modes: { heat: number; cool: number; hotWater: number; heatHotWater: number; idle: number; ambiguous: number };
   bathKwh: number;
   /** kWh of HVAC-category circuits outside HVAC_CLASSIFIED_CIRCUITS (split side). */
   controlsKwh: number;
@@ -25,6 +26,7 @@ export type PeriodEnergy = {
 export type TrendLayers = {
   hvacUnsplit: number;
   heat: number;
+  heatHotWater: number;
   cool: number;
   hotWater: number;
   hvacOther: number;
@@ -42,6 +44,7 @@ export type TrendLayers = {
 export const LAYER_ORDER = [
   "hvacUnsplit",
   "heat",
+  "heatHotWater",
   "cool",
   "hotWater",
   "hvacOther",
@@ -63,14 +66,15 @@ export const HOUSE_LAYER_ORDER: readonly HouseLayerKey[] = LAYER_ORDER.filter(
 export function deriveLayers(e: PeriodEnergy): TrendLayers {
   const c = (k: string) => e.categories[k] ?? 0;
   const hvac = c("HVAC");
-  const { heat, cool, hotWater, idle, ambiguous } = e.modes;
+  const { heat, cool, hotWater, heatHotWater, idle, ambiguous } = e.modes;
   const controls = Math.min(e.controlsKwh, hvac);
-  const unclassified = Math.max(0, hvac - controls - heat - cool - hotWater - idle);
+  const unclassified = Math.max(0, hvac - controls - heat - cool - hotWater - heatHotWater - idle);
   const other = c("Else");
   const unmonitored = c("Unmonitored");
   const layers = {
     hvacUnsplit: e.preSplitHvacKwh,
     heat,
+    heatHotWater,
     cool,
     hotWater,
     hvacOther: idle + controls + unclassified,
@@ -91,7 +95,7 @@ export function deriveLayers(e: PeriodEnergy): TrendLayers {
     },
     totalKwh: LAYER_ORDER.reduce((s, k) => s + layers[k], 0),
     houseKwh: HOUSE_LAYER_ORDER.reduce((s, k) => s + layers[k], 0),
-    residualKwh: hvac - controls - (heat + cool + hotWater + idle + ambiguous),
+    residualKwh: hvac - controls - (heat + cool + hotWater + heatHotWater + idle + ambiguous),
   };
 }
 
@@ -124,7 +128,7 @@ export function combinePeriodEnergy(p: {
   return {
     categories,
     preSplitHvacKwh,
-    modes: { heat: m("heat"), cool: m("cool"), hotWater: m("hot_water"), idle: m("idle"), ambiguous: m("ambiguous") },
+    modes: { heat: m("heat"), cool: m("cool"), hotWater: m("hot_water"), heatHotWater: m("heat_hot_water"), idle: m("idle"), ambiguous: m("ambiguous") },
     bathKwh: p.bathKwh,
     controlsKwh: (p.hvacCircuits ?? [])
       .filter((r) => !HVAC_CLASSIFIED_CIRCUITS.includes(r.category))

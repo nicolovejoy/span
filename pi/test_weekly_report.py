@@ -1005,7 +1005,7 @@ class AnomalyCheckTest(unittest.TestCase):
 
 
 class HvacModeSplitTest(unittest.TestCase):
-    ZERO = {"heat": 0.0, "cool": 0.0, "hot_water": 0.0, "idle": 0.0, "ambiguous": 0.0}
+    ZERO = {"heat": 0.0, "cool": 0.0, "hot_water": 0.0, "idle": 0.0, "ambiguous": 0.0, "heat_hot_water": 0.0}
 
     def make_ctx(self, **overrides):
         return RenderTest.make_ctx(RenderTest(), **overrides)
@@ -1023,10 +1023,41 @@ class HvacModeSplitTest(unittest.TestCase):
             {"start": None, "mode": "weird", "energy_kwh": 9.0},
         ])
         self.assertEqual(out, {"heat": 0.75, "cool": 0.0, "hot_water": 1.0,
-                               "idle": 0.0, "ambiguous": 0.0})
+                               "idle": 0.0, "ambiguous": 0.0, "heat_hot_water": 0.0})
 
     def test_mode_kwh_empty_is_all_zero(self):
         self.assertEqual(dr.mode_kwh([]), self.ZERO)
+
+    def test_mode_kwh_merges_heat_and_hot_water_on_cold_days(self):
+        def iv(day, hour, mode, kwh):
+            return {"start": datetime(2026, 12, day, hour, tzinfo=timezone.utc),
+                    "mode": mode, "energy_kwh": kwh}
+        # 12-02 07:00 UTC is still 12-01 Pacific.
+        ivs = [iv(1, 20, "heat", 1.0), iv(2, 7, "hot_water", 2.0), iv(2, 20, "heat", 4.0),
+               iv(2, 21, "hot_water", 8.0), iv(1, 20, "idle", 0.5), iv(3, 20, "hot_water", 16.0)]
+        out = dr.mode_kwh(ivs, {date(2026, 12, 1): 45.0, date(2026, 12, 2): 62.0})
+        self.assertEqual(out, {**self.ZERO, "heat_hot_water": 3.0, "heat": 4.0,
+                               "hot_water": 24.0, "idle": 0.5})   # 12-03 has no temperature
+
+    def test_hvac_split_block_all_cold_shows_one_number(self):
+        ctx = self.make_ctx(hvac_modes={**self.ZERO, "heat_hot_water": 90.0, "idle": 10.0},
+                            hvac_modes_prev={**self.ZERO, "heat_hot_water": 70.0})
+        html = dr.render_hvac_split_block(ctx)
+        self.assertIn("<td>Heat + hot water</td><td>90.0</td><td>90%</td><td>70.0</td>", html)
+        self.assertNotIn("<td>Heat</td>", html)
+        self.assertNotIn("<td>Hot water</td>", html)
+        self.assertIn("averaging 58&deg;F or below", html)
+
+    def test_hvac_split_block_mixed_week_keeps_the_warm_split(self):
+        ctx = self.make_ctx(hvac_modes={**self.ZERO, "heat_hot_water": 5.0, "hot_water": 2.0})
+        html = dr.render_hvac_split_block(ctx)
+        self.assertIn("<td>Heat + hot water</td>", html)
+        self.assertIn("<td>Hot water</td>", html)
+        self.assertNotIn("<td>Heat</td>", html)
+
+    def test_hvac_split_block_warm_has_no_note(self):
+        html = dr.render_hvac_split_block(self.make_ctx(hvac_modes={**self.ZERO, "heat": 6.0}))
+        self.assertNotIn("58&deg;F", html)
 
     def test_hvac_split_block_empty_without_data(self):
         self.assertEqual(dr.render_hvac_split_block(self.make_ctx()), "")
