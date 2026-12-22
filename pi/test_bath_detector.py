@@ -7,11 +7,14 @@ querying or windowing lives here any more.
 
 Nothing here touches the network or a real InfluxDB.
 """
+import contextlib
+import io
 import sys
 import types
 import unittest
 from datetime import datetime, timezone, timedelta
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 if "influxdb_client" not in sys.modules:
     _ic = types.ModuleType("influxdb_client")
@@ -54,9 +57,9 @@ def framed(run):
 class FakeInflux:
     """Serves hvac_mode rows and stored bath_event starts by time range."""
 
-    def __init__(self, baths, stored=()):
-        """`baths` is (start, n_intervals) pairs on an otherwise idle day."""
-        self.timeline = intervals(utc(2026, 1, 10, 0, 0), 288, "idle", 0.0)
+    def __init__(self, baths, stored=(), first=utc(2026, 1, 10), days=1):
+        """`baths` is (start, n_intervals) pairs on an otherwise idle timeline."""
+        self.timeline = intervals(first, 288 * days, "idle", 0.0)
         for start, n in baths:
             for row in self.timeline:
                 if start <= row["start"] < start + timedelta(minutes=5 * n):
@@ -135,6 +138,12 @@ class NormalRunTest(unittest.TestCase):
         run_at(db, self.START + timedelta(minutes=60))
         self.assertEqual(self.written_starts(db), [self.START])
 
+    def test_a_pacific_now_reads_the_same_window_as_utc(self):
+        db = FakeInflux([(self.START, 6)])
+        now = (self.START + timedelta(minutes=60)).astimezone(ZoneInfo("America/Los_Angeles"))
+        run_at(db, now)
+        self.assertEqual(self.written_starts(db), [self.START])
+
     def test_now_defaults_to_the_current_time(self):
         with mock.patch.object(bd, "query_timeline", return_value=[]) as qt:
             bd.normal_run(mock.MagicMock())
@@ -142,6 +151,63 @@ class NormalRunTest(unittest.TestCase):
                        for a in qt.call_args[0][1:])
         self.assertLess(abs(datetime.now(UTC) - stop), timedelta(minutes=1))
         self.assertEqual(stop - start, timedelta(minutes=bd.LOOKBACK_MINUTES))
+
+
+class BacktestTest(unittest.TestCase):
+    NOW = utc(2026, 1, 15, 12, 0)
+
+    def db(self, baths, stored=()):
+        return FakeInflux(baths, stored, first=utc(2026, 1, 1), days=15)
+
+    def backtest(self, db, days=14, write=False, now=NOW):
+        out = io.StringIO()
+
+        def record(write_api, event, status="completed"):
+            db.written.append(event)
+            db.stored.append(event["start"])
+        with mock.patch.object(bd, "write_bath_event", side_effect=record), \
+                contextlib.redirect_stdout(out):
+            bd.backtest(db, days, write=write, now=now)
+        return out.getvalue()
+
+    def assert_found_once(self, edge):
+        start = edge - timedelta(minutes=15)
+        db = self.db([(start, 8)])
+        out = self.backtest(db, write=True)
+        self.assertEqual([(e["start"], e["duration_min"]) for e in db.written],
+                         [(start, 40.0)])
+        self.assertIn("Total events detected: 1", out)
+
+    def test_a_bath_across_a_7_day_chunk_edge_is_found_once_and_whole(self):
+        self.assert_found_once(self.NOW - timedelta(days=7))
+
+    def test_a_bath_across_a_24_h_edge_is_found_once_and_whole(self):
+        self.assert_found_once(self.NOW - timedelta(days=5))
+
+    def test_without_write_nothing_is_written(self):
+        db = self.db([(utc(2026, 1, 10, 3, 0), 6)])
+        db.write_api = mock.Mock(side_effect=AssertionError("write_api opened"))
+        out = self.backtest(db)
+        self.assertIn("Total events detected: 1", out)
+        self.assertEqual(db.written, [])
+
+    def test_write_skips_a_stored_run(self):
+        old, new = utc(2026, 1, 3, 3, 0), utc(2026, 1, 10, 3, 0)
+        db = self.db([(old, 6), (new, 6)], stored=[old + timedelta(minutes=5)])
+        out = self.backtest(db, write=True)
+        self.assertEqual([e["start"] for e in db.written], [new])
+        self.assertIn("Events written: 1", out)
+
+    def test_times_are_printed_in_pacific(self):
+        out = self.backtest(self.db([(utc(2026, 1, 10, 3, 0), 6)]))
+        self.assertIn("2026-01-09 19:00 - 19:30", out)
+
+    def test_a_pacific_now_reads_the_same_window_as_utc(self):
+        # 25 h back from NOW; a window read 8 h early would miss this bath
+        db = self.db([(utc(2026, 1, 15, 9, 0), 6)])
+        out = self.backtest(db, days=1,
+                            now=self.NOW.astimezone(ZoneInfo("America/Los_Angeles")))
+        self.assertIn("Total events detected: 1", out)
 
 
 class RunDetectionTest(unittest.TestCase):
@@ -154,7 +220,8 @@ class RunDetectionTest(unittest.TestCase):
             for i in range(6)
         ]
         with mock.patch.object(bd, "query_timeline", return_value=framed(fake_intervals)) as qt:
-            events = bd.run_detection(mock.MagicMock(), "-90m")
+            events = bd.run_detection(mock.MagicMock(), utc(2026, 1, 10, 3, 0),
+                                      utc(2026, 1, 10, 4, 30))
         qt.assert_called_once()
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["duration_min"], 30.0)
@@ -178,7 +245,8 @@ class RunDetectionTest(unittest.TestCase):
             for i in range(6)
         ]
         with mock.patch.object(bd, "query_timeline", return_value=framed(fake_intervals)):
-            events = bd.run_detection(mock.MagicMock(), "-90m")
+            events = bd.run_detection(mock.MagicMock(), utc(2026, 1, 10, 3, 0),
+                                      utc(2026, 1, 10, 4, 30))
         self.assertEqual(events, [])
 
     def test_old_raw_circuit_path_is_gone(self):

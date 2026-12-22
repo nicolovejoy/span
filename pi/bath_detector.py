@@ -6,6 +6,7 @@ import os
 import time
 import logging
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 
 from influxdb_client import InfluxDBClient, Point
 from influxdb_client.client.write_api import SYNCHRONOUS
@@ -28,6 +29,8 @@ INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET", "span")
 # is judged only with an interval before it and attribution.SETTLE_MINUTES of
 # timeline after it, all inside this window.
 LOOKBACK_MINUTES = 360
+BACKFILL_CHUNK_DAYS = 7
+LOCAL_TZ = ZoneInfo("America/Los_Angeles")
 
 
 def event_already_stored(query_api, event: dict) -> bool:
@@ -37,7 +40,9 @@ def event_already_stored(query_api, event: dict) -> bool:
     starts inside the run, and the nightly re-classification can move a run's
     first interval by 5 min. So look from just under BATH_MIN_MINUTES before
     the start up to the end. No other whole bath can start in that range: it
-    would last at least that long, and runs do not touch.
+    would last at least that long, and runs do not touch. A legacy clipped
+    start late in an earlier run could fall in the range and block a new run;
+    rare and accepted.
     """
     lookback = timedelta(minutes=attribution.BATH_MIN_MINUTES, seconds=-1)
     t_lo = (event["start"] - lookback).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -75,45 +80,50 @@ def write_bath_event(write_api, event: dict, status: str = "completed"):
     write_api.write(bucket=INFLUXDB_BUCKET, org=INFLUXDB_ORG, record=point)
 
 
-def run_detection(query_api, start: str, stop: str = "now()") -> list[dict]:
-    """Detect baths from the hvac_mode timeline (written by hvac_classifier)."""
-    intervals = query_timeline(query_api, start, stop)
+def run_detection(query_api, start: datetime, stop: datetime) -> list[dict]:
+    """Detect baths in [start, stop) of the hvac_mode timeline (written by
+    hvac_classifier). The timeline is read in chunks and judged as one list, so
+    a run across a chunk edge is found once and whole. `start` and `stop` must
+    be in UTC."""
+    intervals = []
+    t = start
+    while t < stop:
+        t_next = min(t + timedelta(days=BACKFILL_CHUNK_DAYS), stop)
+        intervals += query_timeline(query_api,
+                                    t.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                    t_next.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        t = t_next
     logger.info(f"Queried {len(intervals)} timeline intervals")
     return attribution.bath_events(intervals)
 
 
-def backtest(client: InfluxDBClient, days: int, write: bool = False):
-    """Scan historical data day by day, print detections, optionally write to InfluxDB."""
+def backtest(client: InfluxDBClient, days: int, write: bool = False,
+             now: datetime | None = None):
+    """Scan the `days` before `now`, print detections (Pacific time), optionally
+    write to InfluxDB. `now` defaults to the current time."""
     query_api = client.query_api()
     write_api = client.write_api(write_options=SYNCHRONOUS) if write else None
-    now = datetime.now(timezone.utc)
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     total_events = 0
     written = 0
 
-    for d in range(days, 0, -1):
-        day_start = now - timedelta(days=d)
-        day_end = now - timedelta(days=d - 1)
-        start_str = day_start.strftime("%Y-%m-%dT%H:%M:%SZ")
-        stop_str = day_end.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        events = run_detection(query_api, start_str, stop_str)
-        for ev in events:
-            total_events += 1
-            aux_str = "aux ON" if ev["aux_active"] else "aux off"
-            print(
-                f"  {ev['start'].strftime('%Y-%m-%d %H:%M')} - "
-                f"{ev['end'].strftime('%H:%M')}  "
-                f"{ev['duration_min']:.0f}min  "
-                f"HP avg {ev['hp_mean_power_w']:.0f}W max {ev['hp_max_power_w']:.0f}W  "
-                f"{aux_str}  {ev['energy_kwh']:.1f}kWh ${ev['cost_dollars']:.2f}"
-            )
-            if write_api:
-                if event_already_stored(query_api, ev):
-                    print("    ^ already exists, skipping")
-                else:
-                    write_bath_event(write_api, ev)
-                    written += 1
-                    print("    ^ written")
+    for ev in run_detection(query_api, now - timedelta(days=days), now):
+        total_events += 1
+        aux_str = "aux ON" if ev["aux_active"] else "aux off"
+        print(
+            f"  {ev['start'].astimezone(LOCAL_TZ).strftime('%Y-%m-%d %H:%M')} - "
+            f"{ev['end'].astimezone(LOCAL_TZ).strftime('%H:%M')}  "
+            f"{ev['duration_min']:.0f}min  "
+            f"HP avg {ev['hp_mean_power_w']:.0f}W max {ev['hp_max_power_w']:.0f}W  "
+            f"{aux_str}  {ev['energy_kwh']:.1f}kWh ${ev['cost_dollars']:.2f}"
+        )
+        if write_api:
+            if event_already_stored(query_api, ev):
+                print("    ^ already exists, skipping")
+            else:
+                write_bath_event(write_api, ev)
+                written += 1
+                print("    ^ written")
 
     print(f"\nTotal events detected: {total_events}")
     if write:
@@ -124,11 +134,9 @@ def normal_run(client: InfluxDBClient, now: datetime | None = None):
     """Check the LOOKBACK_MINUTES before `now`, write new events to InfluxDB.
     `now` defaults to the current time; a replay passes its own."""
     query_api = client.query_api()
-    now = now or datetime.now(timezone.utc)
-    start = now - timedelta(minutes=LOOKBACK_MINUTES)
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
-    events = run_detection(query_api, start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                           now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    events = run_detection(query_api, now - timedelta(minutes=LOOKBACK_MINUTES), now)
     if not events:
         logger.info("No bath events detected")
         return
