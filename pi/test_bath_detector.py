@@ -37,6 +37,113 @@ def utc(*args):
     return datetime(*args, tzinfo=UTC)
 
 
+def intervals(start, n, mode, hp_mean=3200.0):
+    return [{"start": start + timedelta(minutes=5 * i), "mode": mode,
+             "hp_mean_w": hp_mean, "hp_max_w": hp_mean + 100.0,
+             "aux_mean_w": 0.0, "aux_max_w": 0.0,
+             "energy_kwh": hp_mean * 5 / 60 / 1000} for i in range(n)]
+
+
+def framed(run):
+    """`run` with the idle timeline around it that makes it whole and settled."""
+    step = timedelta(minutes=5)
+    return (intervals(run[0]["start"] - step, 1, "idle", 0.0) + run
+            + intervals(run[-1]["start"] + step, 4, "idle", 0.0))
+
+
+class FakeInflux:
+    """Serves hvac_mode rows and stored bath_event starts by time range."""
+
+    def __init__(self, baths, stored=()):
+        """`baths` is (start, n_intervals) pairs on an otherwise idle day."""
+        self.timeline = intervals(utc(2026, 1, 10, 0, 0), 288, "idle", 0.0)
+        for start, n in baths:
+            for row in self.timeline:
+                if start <= row["start"] < start + timedelta(minutes=5 * n):
+                    row.update(intervals(row["start"], 1, "hot_water")[0])
+        self.stored = list(stored)
+        self.written = []
+
+    def query_api(self):
+        return self
+
+    def write_api(self, write_options=None):
+        return self
+
+    def query(self, flux, org=None):
+        lo, hi = (datetime.strptime(p.split(": ")[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+                  for p in flux.split("range(")[1].split(")\n")[0].split(", "))
+        if '"bath_event"' in flux:
+            n = sum(lo <= t < hi for t in self.stored)
+            records = [types.SimpleNamespace(get_value=lambda: n)] if n else []
+        else:
+            records = []
+            for row in self.timeline:
+                if lo <= row["start"] < hi:
+                    values = dict(row, energy_hot_water_kwh=row["energy_kwh"])
+                    records.append(types.SimpleNamespace(
+                        get_time=lambda t=row["start"]: t, values=values))
+        return [types.SimpleNamespace(records=records)]
+
+
+def run_at(db, now):
+    def record(write_api, event, status="completed"):
+        db.written.append(event)
+        db.stored.append(event["start"])
+    with mock.patch.object(bd, "write_bath_event", side_effect=record):
+        bd.normal_run(db, now=now)
+
+
+class NormalRunTest(unittest.TestCase):
+    START = utc(2026, 1, 10, 3, 0)
+
+    def passes(self, db, first, last):
+        now = first
+        while now <= last:
+            run_at(db, now)
+            now += timedelta(minutes=10)
+
+    def written_starts(self, db):
+        return [e["start"] for e in db.written]
+
+    def test_a_105_min_run_is_found_whole_and_written_once(self):
+        db = FakeInflux([(self.START, 21)])
+        self.passes(db, self.START, self.START + timedelta(hours=8))
+        self.assertEqual(self.written_starts(db), [self.START])
+        self.assertEqual(db.written[0]["duration_min"], 105.0)
+
+    def test_two_baths_55_min_apart_are_both_written(self):
+        second = self.START + timedelta(minutes=55)
+        db = FakeInflux([(self.START, 6), (second, 6)])
+        self.passes(db, self.START, self.START + timedelta(hours=8))
+        self.assertEqual(self.written_starts(db), [self.START, second])
+
+    def test_a_stored_clipped_start_inside_the_run_blocks_a_rewrite(self):
+        for clipped in (5, 55):
+            db = FakeInflux([(self.START, 12)], stored=[self.START + timedelta(minutes=clipped)])
+            run_at(db, self.START + timedelta(minutes=90))
+            self.assertEqual(db.written, [], f"clipped by {clipped} min")
+
+    def test_a_stored_start_moved_earlier_by_reclassification_blocks_a_rewrite(self):
+        db = FakeInflux([(self.START, 6)], stored=[self.START - timedelta(minutes=5)])
+        run_at(db, self.START + timedelta(minutes=60))
+        self.assertEqual(db.written, [])
+
+    def test_a_stored_bath_that_ended_before_this_run_does_not_block_it(self):
+        # 25-min bath, 5 idle minutes, then this run: the closest two can be
+        db = FakeInflux([(self.START, 6)], stored=[self.START - timedelta(minutes=30)])
+        run_at(db, self.START + timedelta(minutes=60))
+        self.assertEqual(self.written_starts(db), [self.START])
+
+    def test_now_defaults_to_the_current_time(self):
+        with mock.patch.object(bd, "query_timeline", return_value=[]) as qt:
+            bd.normal_run(mock.MagicMock())
+        start, stop = (datetime.strptime(a, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+                       for a in qt.call_args[0][1:])
+        self.assertLess(abs(datetime.now(UTC) - stop), timedelta(minutes=1))
+        self.assertEqual(stop - start, timedelta(minutes=bd.LOOKBACK_MINUTES))
+
+
 class RunDetectionTest(unittest.TestCase):
     def test_detection_reads_the_timeline_not_raw_circuits(self):
         fake_intervals = [
@@ -46,7 +153,7 @@ class RunDetectionTest(unittest.TestCase):
              "energy_kwh": 3200.0 * 5 / 60 / 1000}
             for i in range(6)
         ]
-        with mock.patch.object(bd, "query_timeline", return_value=fake_intervals) as qt:
+        with mock.patch.object(bd, "query_timeline", return_value=framed(fake_intervals)) as qt:
             events = bd.run_detection(mock.MagicMock(), "-90m")
         qt.assert_called_once()
         self.assertEqual(len(events), 1)
@@ -70,7 +177,7 @@ class RunDetectionTest(unittest.TestCase):
              "energy_kwh": 3200.0 * 5 / 60 / 1000}
             for i in range(6)
         ]
-        with mock.patch.object(bd, "query_timeline", return_value=fake_intervals):
+        with mock.patch.object(bd, "query_timeline", return_value=framed(fake_intervals)):
             events = bd.run_detection(mock.MagicMock(), "-90m")
         self.assertEqual(events, [])
 

@@ -104,8 +104,8 @@ BATCH_PAD_HOURS = 1
 # can fall off the staleness cliff into "ambiguous" for no real reason.
 WEATHER_PAD_HOURS = 2
 
-# Same tolerance as bath_detector.event_already_exists -- the backtest is
-# comparing against points that dedup was written under.
+# Loose on purpose: stored bath_event points written by earlier versions of
+# bath_detector can have clipped starts, deduplicated within this much.
 BATH_MATCH_TOLERANCE = timedelta(hours=2)
 
 RFC3339 = "%Y-%m-%dT%H:%M:%SZ"

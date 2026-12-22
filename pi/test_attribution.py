@@ -41,6 +41,14 @@ def iv(start, mode, hp_mean=3200.0, aux_mean=0.0):
 def series(start, n, mode, **kw):
     return [iv(start + timedelta(minutes=5 * i), mode, **kw) for i in range(n)]
 
+def framed(run, before=1, after=4):
+    """`run` with idle intervals around it, so bath_events sees it whole (it
+    did not start before the timeline) and settled (20 min of timeline after)."""
+    step = timedelta(minutes=5)
+    lead = series(run[0]["start"] - before * step, before, "idle", hp_mean=0.0)
+    tail = series(run[-1]["start"] + step, after, "idle", hp_mean=0.0)
+    return lead + run + tail
+
 class RunsTest(unittest.TestCase):
     def test_groups_contiguous_same_mode(self):
         ivs = (series(utc(2026, 1, 10, 3, 0), 2, "idle")
@@ -61,7 +69,7 @@ class RunsTest(unittest.TestCase):
 class BathEventsTest(unittest.TestCase):
     def test_long_hot_water_run_is_a_bath_with_detector_schema(self):
         ivs = series(utc(2026, 1, 10, 3, 0), 6, "hot_water", hp_mean=3200.0, aux_mean=100.0)
-        events = at.bath_events(ivs)
+        events = at.bath_events(framed(ivs))
         self.assertEqual(len(events), 1)
         ev = events[0]
         self.assertEqual(ev["start"], utc(2026, 1, 10, 3, 0))
@@ -82,7 +90,7 @@ class BathEventsTest(unittest.TestCase):
         run = (series(utc(2026, 3, 1, 4, 0), 1, "hot_water", hp_mean=600.0)
                + series(utc(2026, 3, 1, 4, 5), 8, "hot_water", hp_mean=2500.0)
                + series(utc(2026, 3, 1, 4, 45), 1, "hot_water", hp_mean=600.0))
-        events = at.bath_events(run)
+        events = at.bath_events(framed(run))
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["start"], utc(2026, 3, 1, 4, 0))
         self.assertEqual(events[0]["hp_mean_power_w"], 2500.0)
@@ -90,15 +98,15 @@ class BathEventsTest(unittest.TestCase):
 
     def test_short_run_is_not_a_bath(self):
         ivs = series(utc(2026, 1, 10, 3, 0), 4, "hot_water")   # 20 min < 25
-        self.assertEqual(at.bath_events(ivs), [])
+        self.assertEqual(at.bath_events(framed(ivs)), [])
 
     def test_weak_run_is_not_a_bath(self):
         ivs = series(utc(2026, 1, 10, 3, 0), 6, "hot_water", hp_mean=2000.0)
-        self.assertEqual(at.bath_events(ivs), [])
+        self.assertEqual(at.bath_events(framed(ivs)), [])
 
     def test_aux_inactive_when_aux_near_zero(self):
         ivs = series(utc(2026, 1, 10, 3, 0), 6, "hot_water", aux_mean=0.0)
-        self.assertFalse(at.bath_events(ivs)[0]["aux_active"])
+        self.assertFalse(at.bath_events(framed(ivs))[0]["aux_active"])
 
     def test_shower_shaped_run_clears_duration_and_power_but_not_energy(self):
         # 5 intervals = 25 min (meets BATH_MIN_MINUTES exactly). hp_mean=2448 W
@@ -112,7 +120,7 @@ class BathEventsTest(unittest.TestCase):
         total_kwh = sum(i["energy_kwh"] for i in ivs)
         self.assertAlmostEqual(total_kwh, 1.02, places=6)
         self.assertLess(total_kwh, at.BATH_MIN_KWH)
-        self.assertEqual(at.bath_events(ivs), [])
+        self.assertEqual(at.bath_events(framed(ivs)), [])
 
     def test_run_just_above_the_energy_floor_is_a_bath(self):
         # Same 25-min duration, but hp_mean=3700 W pushes total energy to
@@ -121,8 +129,42 @@ class BathEventsTest(unittest.TestCase):
         ivs = series(utc(2026, 1, 10, 3, 0), 5, "hot_water", hp_mean=3700.0)
         total_kwh = sum(i["energy_kwh"] for i in ivs)
         self.assertGreater(total_kwh, at.BATH_MIN_KWH)
-        events = at.bath_events(ivs)
+        events = at.bath_events(framed(ivs))
         self.assertEqual(len(events), 1)
+
+class WholeAndSettledTest(unittest.TestCase):
+    RUN_START = utc(2026, 1, 10, 3, 0)
+
+    def run_of(self, n=6):
+        return series(self.RUN_START, n, "hot_water")
+
+    def test_run_touching_the_window_start_is_skipped(self):
+        # it may have lost its real start to the lookback
+        self.assertEqual(at.bath_events(framed(self.run_of(), before=0)), [])
+
+    def test_run_still_going_is_skipped(self):
+        self.assertEqual(at.bath_events(framed(self.run_of(), after=0)), [])
+
+    def test_run_ended_15_min_before_the_timeline_end_is_not_settled(self):
+        self.assertEqual(at.bath_events(framed(self.run_of(), after=3)), [])
+
+    def test_run_ended_20_min_before_the_timeline_end_is_judged(self):
+        self.assertEqual(len(at.bath_events(framed(self.run_of(), after=4))), 1)
+
+    def test_successive_passes_give_one_identical_start(self):
+        timeline = framed(self.run_of(), before=12, after=30)
+        starts, judged = set(), 0
+        for hi in range(1, len(timeline) + 1, 2):      # a pass every 10 min
+            for ev in at.bath_events(timeline[max(0, hi - 24):hi]):
+                starts.add(ev["start"])
+                judged += 1
+        self.assertEqual(starts, {self.RUN_START})
+        self.assertGreater(judged, 1)
+
+    def test_run_right_after_a_gap_counts_when_intervals_precede_the_gap(self):
+        earlier = series(self.RUN_START - timedelta(hours=1), 2, "idle", hp_mean=0.0)
+        events = at.bath_events(earlier + framed(self.run_of(), before=0))
+        self.assertEqual([e["start"] for e in events], [self.RUN_START])
 
 
 if __name__ == "__main__":

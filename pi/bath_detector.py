@@ -24,13 +24,24 @@ INFLUXDB_TOKEN = os.getenv("INFLUXDB_TOKEN")
 INFLUXDB_ORG = os.getenv("INFLUXDB_ORG", "home")
 INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET", "span")
 
-LOOKBACK_MINUTES = 90
+# Runs reach 105 min in 2026 data (the classifier caps them at 120), and a run
+# is judged only with an interval before it and attribution.SETTLE_MINUTES of
+# timeline after it, all inside this window.
+LOOKBACK_MINUTES = 360
 
 
-def event_already_exists(query_api, event_start: datetime) -> bool:
-    """Check if a bath_event already exists within +/-2 hours of the event start."""
-    t_lo = (event_start - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    t_hi = (event_start + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+def event_already_stored(query_api, event: dict) -> bool:
+    """Check if a stored bath_event belongs to the same run as `event`.
+
+    Its timestamp need not equal this run's start: older events have clipped
+    starts inside the run, and the nightly re-classification can move a run's
+    first interval by 5 min. So look from just under BATH_MIN_MINUTES before
+    the start up to the end. No other whole bath can start in that range: it
+    would last at least that long, and runs do not touch.
+    """
+    lookback = timedelta(minutes=attribution.BATH_MIN_MINUTES, seconds=-1)
+    t_lo = (event["start"] - lookback).strftime("%Y-%m-%dT%H:%M:%SZ")
+    t_hi = event["end"].strftime("%Y-%m-%dT%H:%M:%SZ")   # Flux stop is exclusive
     flux = f'''
 from(bucket: "{INFLUXDB_BUCKET}")
   |> range(start: {t_lo}, stop: {t_hi})
@@ -97,7 +108,7 @@ def backtest(client: InfluxDBClient, days: int, write: bool = False):
                 f"{aux_str}  {ev['energy_kwh']:.1f}kWh ${ev['cost_dollars']:.2f}"
             )
             if write_api:
-                if event_already_exists(query_api, ev["start"]):
+                if event_already_stored(query_api, ev):
                     print("    ^ already exists, skipping")
                 else:
                     write_bath_event(write_api, ev)
@@ -109,20 +120,24 @@ def backtest(client: InfluxDBClient, days: int, write: bool = False):
         print(f"Events written: {written}")
 
 
-def normal_run(client: InfluxDBClient):
-    """Check last 90 minutes, write new events to InfluxDB."""
+def normal_run(client: InfluxDBClient, now: datetime | None = None):
+    """Check the LOOKBACK_MINUTES before `now`, write new events to InfluxDB.
+    `now` defaults to the current time; a replay passes its own."""
     query_api = client.query_api()
-    start_str = f"-{LOOKBACK_MINUTES}m"
+    now = now or datetime.now(timezone.utc)
+    start = now - timedelta(minutes=LOOKBACK_MINUTES)
 
-    events = run_detection(query_api, start_str)
+    events = run_detection(query_api, start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                           now.strftime("%Y-%m-%dT%H:%M:%SZ"))
     if not events:
         logger.info("No bath events detected")
         return
 
     write_api = client.write_api(write_options=SYNCHRONOUS)
     for ev in events:
-        if event_already_exists(query_api, ev["start"]):
-            logger.info(f"Event at {ev['start']} already recorded, skipping")
+        if event_already_stored(query_api, ev):
+            # A judged run stays inside the lookback for ~30 passes.
+            logger.debug(f"Event at {ev['start']} already recorded, skipping")
             continue
         write_bath_event(write_api, ev)
         logger.info(
