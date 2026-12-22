@@ -154,3 +154,77 @@ Replay data (read-only export, taken 2026-12-21 ~16:00): `~/.cache/span/bath-rep
 `timeline.jsonl` is `hvac_classifier.query_timeline` output, one interval per line. `other.jsonl` rows
 are `["bath", time, minutes, kWh, mean W]`, `["wx", time, field, value]` and `["sub", time, W]`
 (5-min median of the sub-panel). Times are UTC.
+
+## 9. Replay results (2026-12-21, plan step 4)
+
+`pi/tools/bath_replay.py` calls the real `bath_detector.normal_run` every 10 min across the whole
+export (50,638 passes), with only its InfluxDB reads and writes replaced by in-memory ones and no
+stored baths at the start. From `pi/`:
+
+    uv run --python 3.11 --with influxdb-client --with tzdata python tools/bath_replay.py
+
+### Counts (measured)
+
+- Baths found: **199**. Stored in the export: 212, including the five false ones deleted since.
+- Found with a stored match: 182, each with exactly one. Added: 17. Removed: 30. Changed: 168.
+- Washer rejections: 2 (10-26 13:20, 105 min; 12-21 11:40, 30 min).
+- Starting 00:00-06:00: 5 found, 12 stored.
+
+199 plus the 2 washer rejections is the 201 of section 5, and those 201 are the same events, field for
+field in start, duration and energy, as `attribution.bath_events` gives on the whole timeline at once.
+So the 6 h window, the settle delay and the same-run check lose nothing and add nothing on settled
+labels. Shifting every pass by 5 min gives the same baths.
+
+### Known cases (measured)
+
+- 12-16 02:45, no bath: **FAIL**. Found 02:45, 45 min, 2676 W.
+- 12-17 03:00, no bath: PASS.
+- 12-19, no bath all day: **FAIL**. Found 11:50 (95 min, 2407 W) and 13:35 (75 min, 2525 W).
+- 12-21 11:40, no bath: PASS, by the washer check.
+- 12-20, one bath starting 17:50-19:00: PASS, with 17:50 (45 min, 3837 W). The 18:40 surge is still not
+  found, so this passes only under the wide window of section 8.6.
+
+Three of five pass. Both failures were expected: they are cold-weather heating (4.4), which steps 1-4
+do not address.
+
+### Added, removed, changed
+
+The lists are 47 lines together, so they are summarised; the tool prints them in full.
+
+**Removed, 30 (measured).** By what the settled timeline holds at the stored time:
+
+- 21: the whole `hot_water` run there is under 1.5 kWh. All are January to July, stored as 25-30 min.
+- 4: no `hot_water` label there (03-13 08:58 and 12:33, 03-15 08:43, 12-12 18:05).
+- 3: the whole run averages under 2400 W (11-26 12:30, 12-17 03:00, 12-19 10:20).
+- 2: the washer rejections.
+
+Four of the five deleted false baths are among the 30 or were moved: 12-17, 12-19 10:20 and 12-21 are
+removed; 12-19 12:30 is matched to the run now starting 11:50. The fifth, 12-16 02:45, stays.
+
+**Added, 17 (measured).** 15 are January to August evenings, 35-55 min, starting 20:10-22:10 except one at
+17:50; nine of them are only just over the energy floor (1.51-1.59 kWh). The other two are in
+December and start within 2 h of a stored bath: 12-12 21:15, and the false 12-19 13:35.
+
+**Changed, 168 (measured).** The start differs by 5 min or more in 101, the duration in 139 (124 longer,
+15 shorter). In the rest only the start differs, by under 5 min. Older stored starts carry seconds, so
+almost any match counts as changed.
+
+**Inferred:** that the added evening runs are baths, and that the removed ones are not. None has been
+confirmed. Four removed ones start 21:00-22:30, when baths are usual (01-18 21:10, 01-19 22:20, 05-28
+21:18, 07-04 21:14, the last at 1.49 kWh), so some may be real. Why the added runs were not stored at the
+time was not investigated.
+
+**Caveat:** the replay reads settled labels, sees every interval as soon as it ends, and never misses a
+pass. It does not exercise the Flux queries themselves.
+
+### Separate simulation: live labels (not done by this tool)
+
+A throwaway simulation by the coordinating session, separate from `bath_replay.py`:
+
+The replay reads settled labels. Live, the classifier sees a 3 h window and writes the last 2 h, so the
+tail of a heating run longer than 2 h can be cut to under 120 min and relabelled hot water. Re-running
+the classifier's shape rule over the export in 10-min passes (power only: duty and on/off counts are not
+exported; 6 of 100,979 labels then disagree with the settled ones) gave all 201 settled baths plus 3
+more: 10-31 20:50, 11-19 19:40, 12-12 19:20, all Pacific, 55-60 min. This predates the washer check. A
+5 h window with 3 h of lead-in would remove the cause: a run cut by the window would then still be longer
+than 120 min. Not changed.
