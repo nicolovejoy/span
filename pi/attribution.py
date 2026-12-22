@@ -21,7 +21,8 @@ BATH_MEAN_POWER_MIN_W = 2400.0  # Phase 0 backtest: see
 BATH_MIN_KWH = 1.5
 # A run is judged only once the timeline has moved this far past its end: two
 # classifier passes (hvac_classifier --loop, every 10 min), because the newest
-# labels can change on the next pass.
+# labels can change on the next pass. Settled is not final: the tail of heating
+# that ran over 2 h can still be relabelled hot_water about an hour after it ends.
 SETTLE_MINUTES = 20
 
 

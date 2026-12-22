@@ -41,8 +41,10 @@ def event_already_stored(query_api, event: dict) -> bool:
     """Check if a stored bath_event belongs to the same run as `event`.
 
     Its timestamp need not equal this run's start: older events have clipped
-    starts inside the run, and the nightly re-classification can move a run's
-    first interval by 5 min. So look from just under BATH_MIN_MINUTES before
+    starts inside the run, and re-classification can move a run's first interval,
+    usually by 5 min. (After heating of over 2 h it can move further and leave a
+    second event; that is the classifier's 3 h window, and did not happen in a
+    simulated 2026.) So look from just under BATH_MIN_MINUTES before
     the start up to the end. No other whole bath can start in that range: it
     would last at least that long, and runs do not touch. A legacy clipped
     start late in an earlier run could fall in the range and block a new run;
@@ -142,7 +144,11 @@ def run_detection(query_api, start: datetime, stop: datetime) -> list[dict]:
 def backtest(client: InfluxDBClient, days: int, write: bool = False,
              now: datetime | None = None):
     """Scan the `days` before `now`, print detections (Pacific time), optionally
-    write to InfluxDB. `now` defaults to the current time."""
+    write to InfluxDB. `now` defaults to the current time.
+
+    Writing only adds: a stored event is never updated or removed, so this is not
+    a rebuild. It would also bring back false baths deleted by hand (12-16, 12-19
+    in 2026), because cold-weather heating still passes the rule."""
     query_api = client.query_api()
     write_api = client.write_api(write_options=SYNCHRONOUS) if write else None
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -201,7 +207,8 @@ def normal_run(client: InfluxDBClient, now: datetime | None = None):
 def main():
     parser = argparse.ArgumentParser(description="Detect bath events from heat pump data")
     parser.add_argument("--backtest", action="store_true", help="Scan historical data (no writes)")
-    parser.add_argument("--backfill", action="store_true", help="Scan historical data and write events")
+    parser.add_argument("--backfill", action="store_true", help="Scan historical data and add missing events "
+                             "(never updates or removes; can restore deleted false baths)")
     parser.add_argument("--days", type=int, default=7, help="Days to scan in backtest/backfill mode")
     parser.add_argument("--loop", action="store_true", help="Run continuously with interval")
     parser.add_argument("--interval", type=int, default=600, help="Seconds between checks in loop mode")

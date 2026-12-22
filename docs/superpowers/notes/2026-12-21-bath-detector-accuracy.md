@@ -1,6 +1,7 @@
 # Bath detector accuracy: what we know (2026-12-21)
 
-Status: investigation only. No detector code changed, nothing deployed. After this was written the
+Status: plan steps 1-4 (section 7) built on branch `bath-accuracy`, not deployed; results in section 9.
+Sections 1-6 describe the detector before that change. After they were written the
 five confirmed false `bath_event` points in section 2 were deleted (2026-12-21, Nico's OK; 208 remain),
 so counts below are from before that. Export of all originals:
 `~/.cache/span/bath-removal/` (laptop), `~/span-exports/` (Pi). Branch `bath-accuracy` holds this note. Written for an independent review: section 5
@@ -8,7 +9,7 @@ separates what was measured from what is inferred.
 
 All times Pacific.
 
-## 1. How a bath is detected today
+## 1. How a bath was detected before this branch
 
 `pi/bath_detector.py` runs every 10 min, reads the last **90 min** of `hvac_mode`, and calls
 `attribution.bath_events`. A run of consecutive `hot_water` intervals is a bath when its core lasts
@@ -174,6 +175,7 @@ stored baths at the start. From `pi/`:
 field in start, duration and energy, as `attribution.bath_events` gives on the whole timeline at once.
 So the 6 h window, the settle delay and the same-run check lose nothing and add nothing on settled
 labels. Shifting every pass by 5 min gives the same baths.
+(Both checks were done with a scratch script, not the command above.)
 
 ### Known cases (measured)
 
@@ -193,7 +195,7 @@ The lists are 47 lines together, so they are summarised; the tool prints them in
 
 **Removed, 30 (measured).** By what the settled timeline holds at the stored time:
 
-- 21: the whole `hot_water` run there is under 1.5 kWh. All are January to July, stored as 25-30 min.
+- 21: the core of the `hot_water` run there, the part the rule judges, is under 1.5 kWh. All are January to July, stored as 25-30 min.
 - 4: no `hot_water` label there (03-13 08:58 and 12:33, 03-15 08:43, 12-12 18:05).
 - 3: the whole run averages under 2400 W (11-26 12:30, 12-17 03:00, 12-19 10:20).
 - 2: the washer rejections.
@@ -225,6 +227,17 @@ The replay reads settled labels. Live, the classifier sees a 3 h window and writ
 tail of a heating run longer than 2 h can be cut to under 120 min and relabelled hot water. Re-running
 the classifier's shape rule over the export in 10-min passes (power only: duty and on/off counts are not
 exported; 6 of 100,979 labels then disagree with the settled ones) gave all 201 settled baths plus 3
-more: 10-31 20:50, 11-19 19:40, 12-12 19:20, all Pacific, 55-60 min. This predates the washer check. A
-5 h window with 3 h of lead-in would remove the cause: a run cut by the window would then still be longer
+more: 10-31 20:50, 11-19 19:40, 12-12 19:20, all Pacific, 55-60 min. This predates the washer check. Inferred,
+not tested: a 5 h window with 3 h of lead-in would remove the cause: a run cut by the window would then still be longer
 than 120 min. Not changed.
+
+The whole-branch review repeated this independently, with the 02:00 sweep and the real `normal_run`: 199
+plus the same 3, no duplicates. A synthetic case (heating for 160 min ending 00:40) did store two
+false events for one run, so duplicates are possible but did not occur in the year.
+
+### Before deploying
+
+1. Run `--backtest --days 7` in the new image against the real InfluxDB: the washer query has only run
+   against a fake. It should reject 12-21 11:40 and still list 12-16 02:45, 12-19 11:50 and 13:35.
+2. Do not run `--backfill`: it only adds, and would restore the deleted 12-16 and 12-19 events.
+3. Deploy when no hot-water run is going or ended in the last hour.

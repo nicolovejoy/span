@@ -49,8 +49,12 @@ directory later means editing the unit and `systemctl daemon-reload` first.
     classification, no I/O (#14 sub-project 2)
   - `attribution.py` - Pure run-grouping + bath predicate over the `hvac_mode` timeline, no I/O
     (#14 sub-project 2); shower/laundry predicates are natural follow-on additions here
-  - `bath_detector.py` - Detects bath events from the `hvac_mode` timeline (re-based off raw
-    circuit reads, #14 sub-project 2)
+  - `bath_detector.py` - Detects bath events from the `hvac_mode` timeline. Built 2026-12-21 on branch
+    `bath-accuracy`, **not deployed**: 6 h lookback, judges only whole runs that ended ≥20 min ago, and
+    rejects runs overlapping a heated wash (sub-panel 800-1300 W for ≥15 min, `laundry.py`). Cold-weather
+    heating still passes as baths. **Don't run `--backfill`**: it only adds, and restores deleted false
+    baths. Offline replay `pi/tools/bath_replay.py`; findings, results and pre-deploy checks:
+    `docs/superpowers/notes/2026-12-21-bath-detector-accuracy.md` (§9; next is §7 step 5).
   - `charge_detector.py` - Detects EV charging sessions (10min loop over a 12h lookback;
     writes a session only once it has *ended*, keyed by exact start time — until 2026-10-27 it
     wrote sessions at first sight and never updated them, so `charge_event` carried ~40% of the
