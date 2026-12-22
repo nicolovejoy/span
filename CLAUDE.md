@@ -49,8 +49,12 @@ directory later means editing the unit and `systemctl daemon-reload` first.
     classification, no I/O (#14 sub-project 2)
   - `attribution.py` - Pure run-grouping + bath predicate over the `hvac_mode` timeline, no I/O
     (#14 sub-project 2); shower/laundry predicates are natural follow-on additions here
-  - `bath_detector.py` - Detects bath events from the `hvac_mode` timeline (re-based off raw
-    circuit reads, #14 sub-project 2)
+  - `bath_detector.py` - Detects bath events from the `hvac_mode` timeline. Built 2026-12-21 on branch
+    `bath-accuracy`, **not deployed**: 6 h lookback, judges only whole runs that ended ≥20 min ago, and
+    rejects runs overlapping a heated wash (sub-panel 800-1300 W for ≥15 min, `laundry.py`). Cold-weather
+    heating still passes as baths. **Don't run `--backfill`**: it only adds, and restores deleted false
+    baths. Offline replay `pi/tools/bath_replay.py`; findings, results and pre-deploy checks:
+    `docs/superpowers/notes/2026-12-21-bath-detector-accuracy.md` (§9; next is §7 step 5).
   - `charge_detector.py` - Detects EV charging sessions (10min loop over a 12h lookback;
     writes a session only once it has *ended*, keyed by exact start time — until 2026-10-27 it
     wrote sessions at first sight and never updated them, so `charge_event` carried ~40% of the
@@ -59,6 +63,7 @@ directory later means editing the unit and `systemctl daemon-reload` first.
   - `laundry_detector.py` + pure `laundry.py` - Dryer runs from `|panel.feedthrough_power_w|` into
     `dryer_event` (same loop / `--backfill --days N` pattern as the charge detector). Runs under
     1 kWh are short top-ups: stored, shown in the explorer, not counted as loads in the weekly email.
+    Deployed and backfilled to January 2026-12-21.
   - `influx_tasks/*.flux` - the `circuit_5m` / `circuit_1h` rollup tasks. The counter branch
     sums only *plausible* steps of SPAN's cumulative meter (previous reading non-zero, step ≤
     10 kWh + 50 kW × elapsed): a panel restart on 2026-10-26 read 0 on every circuit for ~20 min
@@ -101,7 +106,7 @@ directory later means editing the unit and `systemctl daemon-reload` first.
     temperature as context only: a weather-adjusted "expected kWh" was tested and rejected (weekly
     heat kWh vs heating degree days, R² 0.62; similar-weather weeks differ ~4x, and January's
     heat/hot-water split looks off — not investigated).
-    Car split (branch `email-car-split`, 2026-11-23, not deployed): the weekly briefing is house-only
+    Car split (deployed 2026-11-23): the weekly briefing is house-only
     (headline, deltas, year-over-year) with the car drawn below zero in the charts and on its own line,
     pinned to `CHARGE_CIRCUIT` in `pi/ev_circuit.py`; the car line is hidden on a week with no charging. Preview from fixtures:
     `pi/tools/render_sample_weekly.py OUT_DIR`.
@@ -224,7 +229,7 @@ GitHub pushes via the Vercel Git integration. Pi-hosted as a Docker service
 **Start at `docs/roadmap.md`** — phased, dependency-ordered, each phase scoped to hand to a
 subagent. The list below is near-term mechanics; the roadmap explains ordering and why.
 
-- **Decided 2026-11-23 (item 2 built on `email-car-split`, not deployed; item 1 not built).** Mocks: https://claude.ai/artifact/YQj61hizkkU4AhJ7cg7TH5
+- **Decided 2026-11-23 (item 2 deployed 2026-11-23; item 1 status below).** Mocks: https://claude.ai/artifact/YQj61hizkkU4AhJ7cg7TH5
   (A chips, B control panel, C trends with the car below zero; numbers from Nov 16–22 data).
   (1) **Power Explorer → option B**: a sidebar of category checkboxes with per-circuit boxes and kWh,
   presets (Everything / House (no car) / …), stacked chart rescaled to the selection (Total hidden
@@ -241,7 +246,7 @@ subagent. The list below is near-term mechanics; the roadmap explains ordering a
   water) vs days within +-3F in the previous 60 (weekday fallback under 3) plus hot water vs the
   weekday baseline; summed signed, floor on the sum (`report_baseline.judge_hvac`). Backtest
   (`pi/tools/alert_backtest.py`) 09-24..11-22: 2 alerts, 10-26 and 11-19 (HVAC; old rule: 20 days).
-  **Days averaging <=58F (built 2026-12-21, branch `cold-weather-hvac-alert`, not deployed):** the
+  **Days averaging <=58F (deployed 2026-12-21):** the
   classifier labels space heating as hot water, so the alert judges total HVAC vs similar-temperature
   days (`judge_hvac_total`), and the emails and `/trends` show "Heat + hot water" as one number
   (`mode_kwh`, `web/lib/heatingWeather.ts`). Backtest 09-24..12-20: 0 alerts (was 5, all +6..11 kWh

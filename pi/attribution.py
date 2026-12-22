@@ -19,6 +19,11 @@ BATH_MEAN_POWER_MIN_W = 2400.0  # Phase 0 backtest: see
 # false positives from 59 to 15 over the Phase 0 backtest period. See
 # docs/superpowers/notes/2026-08-26-hvac-phase0-findings.md.
 BATH_MIN_KWH = 1.5
+# A run is judged only once the timeline has moved this far past its end: two
+# classifier passes (hvac_classifier --loop, every 10 min), because the newest
+# labels can change on the next pass. Settled is not final: the tail of heating
+# that ran over 2 h can still be relabelled hot_water about an hour after it ends.
+SETTLE_MINUTES = 20
 
 
 def runs(intervals: list[dict], mode: str) -> list[list[dict]]:
@@ -42,6 +47,13 @@ def runs(intervals: list[dict], mode: str) -> list[list[dict]]:
     return out
 
 
+def overlaps(event: dict, spans: list[dict]) -> bool:
+    """Whether any of `spans` shares time with `event`. Both are {"start", "end"}
+    and half-open: touching ends do not overlap."""
+    return any(s["start"] < event["end"] and event["start"] < s["end"]
+               for s in spans)
+
+
 def _core(run: list[dict]) -> list[dict]:
     """A hot_water run without its edge fragments: at most one interval per
     end, dropped when its mean power is below the DHW shape floor."""
@@ -54,11 +66,25 @@ def _core(run: list[dict]) -> list[dict]:
 
 
 def bath_events(intervals: list[dict]) -> list[dict]:
-    """hot_water runs meeting duration + power bounds, shaped exactly like
-    bath_detector's historical event dicts so write_bath_event and the ±2h
-    dedup keep working unchanged."""
+    """Whole, settled hot_water runs meeting duration + power bounds, shaped
+    exactly like bath_detector's historical event dicts so write_bath_event
+    keeps working unchanged.
+
+    A run starting on the first interval of `intervals` is skipped: it may
+    have lost its real start to the caller's window, and its apparent start
+    would move on every pass. So is a run that `intervals` does not extend at
+    least SETTLE_MINUTES past: it is still going, or its labels are still
+    provisional. That test uses the timeline's clock, not the wall clock, so
+    a stalled classifier delays judgement."""
     events = []
+    step = timedelta(minutes=INTERVAL_MINUTES)
+    settle = timedelta(minutes=SETTLE_MINUTES)
     for run in runs(intervals, "hot_water"):
+        start = run[0]["start"]
+        end = run[-1]["start"] + step
+        if (start == intervals[0]["start"]
+                or intervals[-1]["start"] + step - end < settle):
+            continue
         # The bath bounds were calibrated on the DHW-shaped core of a run.
         # hvac_modes now also labels the partial interval at each end as
         # hot_water (2026-11-13); judging the predicate on the whole run would
@@ -70,8 +96,6 @@ def bath_events(intervals: list[dict]) -> list[dict]:
                 or sum(i["energy_kwh"] for i in core) < BATH_MIN_KWH):
             continue
         energy_kwh = sum(i["energy_kwh"] for i in run)
-        start = run[0]["start"]
-        end = run[-1]["start"] + timedelta(minutes=INTERVAL_MINUTES)
         aux_mean = sum(i["aux_mean_w"] for i in run) / len(run)
         events.append({
             "start": start,

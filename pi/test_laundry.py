@@ -138,5 +138,40 @@ class EnergyTest(unittest.TestCase):
         self.assertAlmostEqual(r["max_power_w"], HEAT - 250, delta=1)
 
 
+def levels(*powers, gap_after=None):
+    """5-min buckets from T0; `gap_after` skips one bucket after that index."""
+    return [{"start": T0 + timedelta(minutes=5 * (i + (gap_after is not None and i > gap_after))),
+             "power": float(p)} for i, p in enumerate(powers)]
+
+
+def washes(*powers, **kw):
+    return laundry.find_heated_washes(levels(*powers, **kw))
+
+
+class HeatedWashTest(unittest.TestCase):
+    def test_15_min_in_the_band_is_a_wash_ending_after_its_last_bucket(self):
+        self.assertEqual(washes(50, 1000, 1000, 1000, 50),
+                         [{"start": T0 + timedelta(minutes=5), "end": T0 + timedelta(minutes=20)}])
+
+    def test_10_min_is_not(self):
+        self.assertEqual(washes(50, 1000, 1000, 50), [])
+
+    def test_the_band_edges_are_inside_it(self):
+        self.assertEqual(len(washes(800, 1300, 800)), 1)
+
+    def test_just_outside_the_band_is_not(self):
+        self.assertEqual(washes(799, 799, 799), [])
+        self.assertEqual(washes(1301, 1301, 1301), [])
+
+    def test_a_missing_bucket_breaks_the_group(self):
+        self.assertEqual(washes(1000, 1000, 1000, 1000, gap_after=1), [])
+
+    def test_two_washes(self):
+        self.assertEqual(len(washes(1000, 1000, 1000, 300, 1000, 1000, 1000)), 2)
+
+    def test_no_data(self):
+        self.assertEqual(laundry.find_heated_washes([]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
