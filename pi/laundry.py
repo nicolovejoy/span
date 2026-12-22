@@ -1,4 +1,7 @@
-"""Pure dryer-run grouping over the sub-panel's 30-second power. No I/O.
+"""Pure laundry grouping over the sub-panel's power. No I/O.
+
+Two things are found: dryer runs, in 30-second samples, and heated washes, in
+5-minute medians (bath_detector uses these to reject washer runs).
 
 The dryer has no circuit of its own: it is seen in |panel.feedthrough_power_w|,
 the feed to the sub-panel it shares with the washer and small loads. Its
@@ -35,6 +38,14 @@ OTHER_LOAD_W = 400      # excess over idle + drum that means something else is o
 SAMPLE_S = 30           # poll interval; how long the last sample stands for
 MAX_HOLD_S = 60         # a sample never stands for longer, so outages add nothing
 
+# A heated wash holds the sub-panel in this band, by 5-min median. 48 such
+# washes in 2026, 43 of them followed by a dryer run within 4 h: precise but
+# partial (only 29 of 105 dryer loads had one in the 4 h before).
+WASH_MIN_W = 800
+WASH_MAX_W = 1300
+WASH_MIN_MINUTES = 15
+WASH_BUCKET_MIN = 5
+
 
 def find_dryer_runs(samples: list[dict]) -> list[dict]:
     """Finished dryer runs in `samples` ({"time", "power"}, in time order).
@@ -60,6 +71,22 @@ def find_dryer_runs(samples: list[dict]) -> list[dict]:
             continue
         runs.append(_describe(samples, times, lo, hi, held))
     return runs
+
+
+def find_heated_washes(levels: list[dict]) -> list[dict]:
+    """{"start", "end"} of each heated wash in `levels`: {"start", "power"}, one
+    5-min median per bucket in time order. A missing bucket ends a group."""
+    step = timedelta(minutes=WASH_BUCKET_MIN)
+    groups = []
+    for level in levels:
+        if not WASH_MIN_W <= level["power"] <= WASH_MAX_W:
+            continue
+        if groups and level["start"] == groups[-1]["end"]:
+            groups[-1]["end"] += step
+        else:
+            groups.append({"start": level["start"], "end": level["start"] + step})
+    return [g for g in groups
+            if g["end"] - g["start"] >= timedelta(minutes=WASH_MIN_MINUTES)]
 
 
 def _group(samples) -> list[list[int]]:

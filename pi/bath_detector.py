@@ -12,6 +12,7 @@ from influxdb_client import InfluxDBClient, Point
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 import attribution
+import laundry
 from hvac_classifier import query_timeline
 
 logging.basicConfig(
@@ -30,6 +31,9 @@ INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET", "span")
 # timeline after it, all inside this window.
 LOOKBACK_MINUTES = 360
 BACKFILL_CHUNK_DAYS = 7
+# Sub-panel history read on each side of a candidate bath: enough to see a
+# WASH_MIN_MINUTES wash that only just overlaps it.
+WASH_MARGIN_MINUTES = 15
 LOCAL_TZ = ZoneInfo("America/Los_Angeles")
 
 
@@ -62,6 +66,35 @@ from(bucket: "{INFLUXDB_BUCKET}")
     return False
 
 
+def query_sub_panel_levels(query_api, start: datetime, stop: datetime) -> list[dict]:
+    """5-min medians of |panel.feedthrough_power_w|, stamped with the bucket
+    start. The range is widened to whole buckets, so none is partial."""
+    bucket = laundry.WASH_BUCKET_MIN * 60
+    lo = datetime.fromtimestamp(start.timestamp() // bucket * bucket, timezone.utc)
+    hi = datetime.fromtimestamp(-(-stop.timestamp() // bucket) * bucket, timezone.utc)
+    flux = f'''
+import "math"
+from(bucket: "{INFLUXDB_BUCKET}")
+  |> range(start: {lo.strftime("%Y-%m-%dT%H:%M:%SZ")}, stop: {hi.strftime("%Y-%m-%dT%H:%M:%SZ")})
+  |> filter(fn: (r) => r._measurement == "panel")
+  |> filter(fn: (r) => r._field == "feedthrough_power_w")
+  |> map(fn: (r) => ({{r with _value: math.abs(x: float(v: r._value))}}))
+  |> aggregateWindow(every: {laundry.WASH_BUCKET_MIN}m, fn: median, createEmpty: false, timeSrc: "_start")
+'''
+    return [{"start": record.get_time(), "power": record.get_value()}
+            for table in query_api.query(flux, org=INFLUXDB_ORG)
+            for record in table.records]
+
+
+def overlaps_heated_wash(query_api, event: dict) -> bool:
+    """Whether a heated wash ran during `event`: then it is the washing machine
+    drawing hot water, not a bath. No sub-panel data means no wash."""
+    margin = timedelta(minutes=WASH_MARGIN_MINUTES)
+    levels = query_sub_panel_levels(query_api, event["start"] - margin,
+                                    event["end"] + margin)
+    return attribution.overlaps(event, laundry.find_heated_washes(levels))
+
+
 def write_bath_event(write_api, event: dict, status: str = "completed"):
     """Write a bath_event point to InfluxDB."""
     point = (
@@ -83,8 +116,8 @@ def write_bath_event(write_api, event: dict, status: str = "completed"):
 def run_detection(query_api, start: datetime, stop: datetime) -> list[dict]:
     """Detect baths in [start, stop) of the hvac_mode timeline (written by
     hvac_classifier). The timeline is read in chunks and judged as one list, so
-    a run across a chunk edge is found once and whole. `start` and `stop` must
-    be in UTC."""
+    a run across a chunk edge is found once and whole. Runs that overlap a
+    heated wash are dropped. `start` and `stop` must be in UTC."""
     intervals = []
     t = start
     while t < stop:
@@ -94,7 +127,16 @@ def run_detection(query_api, start: datetime, stop: datetime) -> list[dict]:
                                     t_next.strftime("%Y-%m-%dT%H:%M:%SZ"))
         t = t_next
     logger.info(f"Queried {len(intervals)} timeline intervals")
-    return attribution.bath_events(intervals)
+    baths = []
+    for ev in attribution.bath_events(intervals):
+        if overlaps_heated_wash(query_api, ev):
+            # Logged again on each pass while the run is in the lookback.
+            logger.info(f"Not a bath, heated wash during "
+                        f"{ev['start'].astimezone(LOCAL_TZ).strftime('%Y-%m-%d %H:%M')}-"
+                        f"{ev['end'].astimezone(LOCAL_TZ).strftime('%H:%M')}")
+            continue
+        baths.append(ev)
+    return baths
 
 
 def backtest(client: InfluxDBClient, days: int, write: bool = False,
@@ -143,13 +185,14 @@ def normal_run(client: InfluxDBClient, now: datetime | None = None):
 
     write_api = client.write_api(write_options=SYNCHRONOUS)
     for ev in events:
+        start = ev["start"].astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
         if event_already_stored(query_api, ev):
             # A judged run stays inside the lookback for ~30 passes.
-            logger.debug(f"Event at {ev['start']} already recorded, skipping")
+            logger.debug(f"Event at {start} already recorded, skipping")
             continue
         write_bath_event(write_api, ev)
         logger.info(
-            f"Wrote bath_event: {ev['start'].strftime('%H:%M')}-{ev['end'].strftime('%H:%M')} "
+            f"Wrote bath_event: {start}-{ev['end'].astimezone(LOCAL_TZ).strftime('%H:%M')} "
             f"({ev['duration_min']:.0f}min, HP avg {ev['hp_mean_power_w']:.0f}W, "
             f"{ev['energy_kwh']:.1f}kWh, ${ev['cost_dollars']:.2f})"
         )

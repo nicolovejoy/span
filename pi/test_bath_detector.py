@@ -55,10 +55,15 @@ def framed(run):
 
 
 class FakeInflux:
-    """Serves hvac_mode rows and stored bath_event starts by time range."""
+    """Serves hvac_mode rows, stored bath_event starts and 5-min sub-panel
+    levels by time range."""
 
-    def __init__(self, baths, stored=(), first=utc(2026, 1, 10), days=1):
-        """`baths` is (start, n_intervals) pairs on an otherwise idle timeline."""
+    def __init__(self, baths, stored=(), first=utc(2026, 1, 10), days=1,
+                 levels=None):
+        """`baths` is (start, n_intervals) pairs on an otherwise idle timeline.
+        `levels` maps a bucket start to its sub-panel watts."""
+        self.levels = levels or {}
+        self.level_queries = []
         self.timeline = intervals(first, 288 * days, "idle", 0.0)
         for start, n in baths:
             for row in self.timeline:
@@ -76,7 +81,12 @@ class FakeInflux:
     def query(self, flux, org=None):
         lo, hi = (datetime.strptime(p.split(": ")[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
                   for p in flux.split("range(")[1].split(")\n")[0].split(", "))
-        if '"bath_event"' in flux:
+        if '"feedthrough_power_w"' in flux:
+            self.level_queries.append((lo, hi, flux))
+            records = [types.SimpleNamespace(get_time=lambda t=t: t,
+                                             get_value=lambda w=w: w)
+                       for t, w in sorted(self.levels.items()) if lo <= t < hi]
+        elif '"bath_event"' in flux:
             n = sum(lo <= t < hi for t in self.stored)
             records = [types.SimpleNamespace(get_value=lambda: n)] if n else []
         else:
@@ -178,8 +188,8 @@ class BacktestTest(unittest.TestCase):
                          [(start, 40.0)])
         self.assertIn("Total events detected: 1", out)
 
-    def test_a_bath_across_a_7_day_chunk_edge_is_found_once_and_whole(self):
-        self.assert_found_once(self.NOW - timedelta(days=7))
+    def test_a_bath_across_a_chunk_edge_is_found_once_and_whole(self):
+        self.assert_found_once(self.NOW - timedelta(days=bd.BACKFILL_CHUNK_DAYS))
 
     def test_a_bath_across_a_24_h_edge_is_found_once_and_whole(self):
         self.assert_found_once(self.NOW - timedelta(days=5))
@@ -203,11 +213,87 @@ class BacktestTest(unittest.TestCase):
         self.assertIn("2026-01-09 19:00 - 19:30", out)
 
     def test_a_pacific_now_reads_the_same_window_as_utc(self):
-        # 25 h back from NOW; a window read 8 h early would miss this bath
+        # 3 h back from NOW; a window read 8 h early would miss this bath
         db = self.db([(utc(2026, 1, 15, 9, 0), 6)])
         out = self.backtest(db, days=1,
                             now=self.NOW.astimezone(ZoneInfo("America/Los_Angeles")))
         self.assertIn("Total events detected: 1", out)
+
+
+def wash(start, n, watts=1000.0):
+    return {start + timedelta(minutes=5 * i): watts for i in range(n)}
+
+
+class WasherCheckTest(unittest.TestCase):
+    START = utc(2026, 1, 10, 3, 0)        # 19:00 Pacific, a 30 min bath
+    AFTER = utc(2026, 1, 10, 4, 0)
+
+    def db(self, levels):
+        return FakeInflux([(self.START, 6)], levels=levels)
+
+    def detect(self, db):
+        return bd.run_detection(db, utc(2026, 1, 10), utc(2026, 1, 10, 6, 0))
+
+    def before(self, minutes):
+        return self.START - timedelta(minutes=minutes)
+
+    def test_a_wash_that_starts_before_the_run_and_overlaps_it_rejects_it(self):
+        self.assertEqual(self.detect(self.db(wash(self.before(10), 3))), [])
+
+    def test_a_wash_that_ends_as_the_run_starts_does_not(self):
+        self.assertEqual(len(self.detect(self.db(wash(self.before(15), 3)))), 1)
+
+    def test_a_wash_that_starts_as_the_run_ends_does_not(self):
+        end = self.START + timedelta(minutes=30)
+        self.assertEqual(len(self.detect(self.db(wash(end, 3)))), 1)
+
+    def test_no_sub_panel_data_keeps_the_bath(self):
+        self.assertEqual(len(self.detect(self.db({}))), 1)
+
+    def test_the_query_covers_the_run_widened_by_15_min(self):
+        db = self.db({})
+        self.detect(db)
+        [(lo, hi, flux)] = db.level_queries
+        self.assertEqual((lo, hi), (self.before(15), self.START + timedelta(minutes=45)))
+        self.assertLess(flux.index("math.abs"), flux.index("aggregateWindow"))
+        for part in ('import "math"', "every: 5m", "fn: median",
+                     "createEmpty: false", 'timeSrc: "_start"'):
+            self.assertIn(part, flux)
+
+    def test_the_query_range_is_widened_to_whole_buckets(self):
+        db = self.db({})
+        bd.query_sub_panel_levels(db, utc(2026, 1, 10, 3, 2, 30), utc(2026, 1, 10, 3, 31))
+        [(lo, hi, _)] = db.level_queries
+        self.assertEqual((lo, hi), (utc(2026, 1, 10, 3, 0), utc(2026, 1, 10, 3, 35)))
+
+    def test_no_candidates_no_query(self):
+        db = FakeInflux([])
+        self.detect(db)
+        self.assertEqual(db.level_queries, [])
+
+    def test_normal_run_writes_nothing_for_a_wash_and_logs_it_in_pacific(self):
+        db = self.db(wash(self.before(5), 4))
+        with self.assertLogs(bd.logger, "INFO") as logs:
+            run_at(db, self.AFTER)
+        self.assertEqual(db.written, [])
+        self.assertRegex("\n".join(logs.output), r"INFO:.*wash.*2026-01-09 19:00-19:30")
+
+    def test_backtest_applies_the_check_too(self):
+        db = self.db(wash(self.before(5), 4))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bd.backtest(db, 1, now=self.AFTER)
+        self.assertIn("Total events detected: 0", out.getvalue())
+
+
+class LogTimeTest(unittest.TestCase):
+    def test_written_and_already_recorded_lines_are_in_pacific(self):
+        db = FakeInflux([(utc(2026, 1, 10, 3, 0), 6)])
+        for expected in ("Wrote bath_event", "already recorded"):
+            with self.assertLogs(bd.logger, "DEBUG") as logs:
+                run_at(db, utc(2026, 1, 10, 4, 0))
+            line = next(m for m in logs.output if expected in m)
+            self.assertIn("2026-01-09 19:00", line)
 
 
 class RunDetectionTest(unittest.TestCase):

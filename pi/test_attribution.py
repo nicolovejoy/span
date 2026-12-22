@@ -167,5 +167,25 @@ class WholeAndSettledTest(unittest.TestCase):
         self.assertEqual([e["start"] for e in events], [self.RUN_START])
 
 
+class OverlapsTest(unittest.TestCase):
+    EVENT = {"start": utc(2026, 1, 10, 3, 0), "end": utc(2026, 1, 10, 3, 30)}
+
+    def overlaps(self, start_min, end_min):
+        t = self.EVENT["start"]
+        return at.overlaps(self.EVENT, [{"start": t + timedelta(minutes=start_min),
+                                         "end": t + timedelta(minutes=end_min)}])
+
+    def test_partial_and_contained_spans_overlap(self):
+        for span in ((-10, 5), (25, 40), (5, 20), (-5, 35)):
+            self.assertTrue(self.overlaps(*span), span)
+
+    def test_touching_spans_do_not(self):
+        self.assertFalse(self.overlaps(-15, 0))
+        self.assertFalse(self.overlaps(30, 45))
+
+    def test_no_spans(self):
+        self.assertFalse(at.overlaps(self.EVENT, []))
+
+
 if __name__ == "__main__":
     unittest.main()

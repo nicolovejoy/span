@@ -46,6 +46,13 @@ def runs(intervals: list[dict], mode: str) -> list[list[dict]]:
     return out
 
 
+def overlaps(event: dict, spans: list[dict]) -> bool:
+    """Whether any of `spans` shares time with `event`. Both are {"start", "end"}
+    and half-open: touching ends do not overlap."""
+    return any(s["start"] < event["end"] and event["start"] < s["end"]
+               for s in spans)
+
+
 def _core(run: list[dict]) -> list[dict]:
     """A hot_water run without its edge fragments: at most one interval per
     end, dropped when its mean power is below the DHW shape floor."""
