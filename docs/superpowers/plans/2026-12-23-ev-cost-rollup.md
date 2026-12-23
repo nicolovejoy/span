@@ -109,3 +109,39 @@ its `make_ctx`):
 Run the whole `pi/` suite before committing, not only this file.
 
 Commit: `feat: car month and year line in the weekly briefing`.
+
+## Amendment after the whole-branch review (2026-12-23)
+
+The review found three period-boundary gaps in the plan above. This section overrides Task 1 and
+Task 2 where they differ.
+
+**A. Closing totals.** `as_of` is always a Sunday, so a month's final figure would only appear
+when the month ends on a Sunday. When `as_of.day <= 6`, `car_period_stats` also returns:
+
+- `closed_month`: `{"lo", "hi", "kwh", "cost"}` for the whole previous calendar month (first to
+  last day), floored and costed like the others. `None` when `as_of.day >= 7`.
+- `closed_year`: `{"lo", "hi", "kwh", "cost", "partial"}` for the whole previous calendar year,
+  only when `as_of.month == 1` and `as_of.day <= 6`; `lo` is
+  `max(date(year, 1, 1), CAR_DATA_START)` and `partial` is whether that differs from January 1.
+  `None` otherwise.
+
+**B. Wording.** The email is sent on Monday, so "so far this month" is wrong when Sunday was the
+month's last day. The line names the month instead. Exact shape (`as_of` 2026-12-20):
+
+`Car in December (Dec 1–20): <strong>242.3 kWh</strong> ($30.07); Nov 1–20: 187.0 kWh. 2026 since Jan 3: <strong>3,410 kWh</strong> ($423.18).`
+
+The month name is `month_lo.strftime("%B")`. When `closed_month` is present, append in the same
+`<p>`, after one space: `All of December: <strong>250.0 kWh</strong> ($31.03).` (month name from
+`closed_month["lo"]`, kWh one decimal). When `closed_year` is present, append after one more
+space: `All of 2026 since Jan 3: <strong>3,410 kWh</strong> ($423.18).`, or `All of 2027: …` when
+not partial (same year-label rule and number formats as the year-to-date part).
+
+**C. Hide rule.** Return `""` only when `car_periods` is empty or every kWh it holds rounds to
+0.0 at one decimal: `month_kwh`, `prev_kwh`, `year_kwh`, and the `closed_month` and `closed_year`
+kWh when present.
+
+**D. Tests.** The exact-text test asserts literal strings (typed `Dec 1–20`, `Nov 1–20`), not
+strings built with `range_label`. Add: `as_of` 2027-01-03 (both closing totals, December 2026 in
+full including Dec 28–31, 2026 partial); `as_of` 2027-02-07 and 2027-03-07 (no closing totals);
+`as_of` 2027-03-01..06 style case with a closed February and no closed year; a January line with
+zero `year_kwh` and non-zero `prev_kwh` still renders; all-zero hides.
