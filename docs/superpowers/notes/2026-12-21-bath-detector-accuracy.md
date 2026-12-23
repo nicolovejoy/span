@@ -278,3 +278,33 @@ laptop in `~/.cache/span/cold-rule-2026-12-21/` (`feats.py`, `baths.py`, `final.
 - Whether a bath drawn from an already-warm tank can peak low.
 
 Design that follows from this: `docs/superpowers/specs/2026-12-22-bath-cold-rule-design.md`.
+
+## 11. Replay with the cold-weather rule (2026-12-22)
+
+The command of section 9, with the rule of
+`docs/superpowers/specs/2026-12-22-bath-cold-rule-design.md`. The replay now also serves outdoor
+temperature from the export's `wx` rows.
+
+### Counts (measured)
+
+- Baths found: **188** (199 in section 9). Stored in the export: 212.
+- Found with a stored match: 173. Added: 15. Removed: 39. Changed: 161.
+- Heating rejections: 11. Washer rejections: 2 (10-26 13:20, 105 min; 12-21 11:40, 30 min).
+- Starting 00:00-06:00: 0 found (5 in section 9), 12 stored.
+
+The 11 heating rejections: 01-20 06:55, 01-21 07:05, 01-23 17:50, 01-24 00:40, 02-20 01:10,
+11-21 02:20, 12-06 03:10, 12-12 20:20, 12-16 02:45, 12-19 11:50 and 12-19 13:35.
+
+### Known cases (measured)
+
+All five pass. 12-20 is found as one bath at 17:50 (45 min, 2.88 kWh, 3837 W). 12-12 21:15
+(55 min, 2.96 kWh) is still found.
+
+As in section 9, the replay reads settled labels and does not exercise the Flux queries, including the
+new weather query.
+
+### Before deploying
+
+1. Run `--backtest --days 14` in the new image on the Pi. It should list no bath on 12-16 or 12-19 and
+   still list 12-12 21:15 and 12-20 17:50. This is the first run of the weather query on real InfluxDB.
+2. Deploy when no hot-water run is going or ended in the last hour.
