@@ -1275,7 +1275,7 @@ def render_car_period_line(ctx: WeeklyContext) -> str:
     if p["year_partial"]:
         year += f' since {p["year_lo"].strftime("%b %-d")}'
     return (f'\n<p style="font-size:13px;color:#444;">Car so far this month ({month}): '
-            f'<strong>{p["month_kwh"]:.1f} kWh</strong> (${p["month_cost"]:.2f}); '
+            f'<strong>{p["month_kwh"]:.1f} kWh</strong> (${p["month_cost"]:,.2f}); '
             f'{prev}: {p["prev_kwh"]:.1f} kWh. '
             f'{year}: <strong>{p["year_kwh"]:,.0f} kWh</strong> (${p["year_cost"]:,.2f}).</p>')
 

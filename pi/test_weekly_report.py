@@ -685,10 +685,12 @@ class RenderTest(unittest.TestCase):
 
     def test_car_period_line_full_year_has_no_since(self):
         periods = {**CAR_PERIODS, "year_lo": date(2027, 1, 1), "year_hi": date(2027, 12, 20),
-                   "year_partial": False}
+                   "year_partial": False, "year_cost": 1234.56, "month_cost": 1000.5}
         line = dr.render_car_period_line(self.make_ctx(car_periods=periods))
         self.assertIn("2027: <strong>", line)
         self.assertNotIn("since", line)
+        self.assertIn("($1,234.56)", line)
+        self.assertIn("($1,000.50)", line)
 
     def test_car_period_line_hidden_without_data_or_a_zero_year(self):
         self.assertEqual(dr.render_car_period_line(self.make_ctx()), "")
