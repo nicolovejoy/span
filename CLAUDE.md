@@ -70,7 +70,8 @@ Web tests: `cd web && npm test` (vitest; chart/React wiring is manual-verify).
   not counted as loads in the weekly email. `laundry.py` also recognises a heated wash.
 - **`wall_connector_poller.py`:** the charger's own cumulative kWh (192.168.7.124, every 60 s) into
   `wall_connector`. Its absolute value is unverified, so compare windows by differencing. Not in
-  `/api/health`.
+  `/api/health`. Reconciled 2026-12-23: `charge_event` misses no charging, and SPAN reads about
+  1.5% above the charger (`docs/history.md`).
 - **`influx_tasks/*.flux`:** the `circuit_5m` / `circuit_1h` rollups. The counter branch sums only
   plausible steps of SPAN's cumulative meter, because a panel restart reads 0 and returns at a lower
   baseline. SPAN lands energy in ~15-min batches, so never bound a step by implied power alone.
@@ -160,7 +161,6 @@ Start at `docs/roadmap.md`. Near-term:
 
 - **Washer runs as their own event** (#17 part 2; dryer shipped 2026-12-21). Only heated washes
   show as a rise on the sub-panel (48 in 2026, against 105 dryer loads); a cold wash is jitter only.
-- **Charger ground truth:** reconcile `wall_connector` against `charge_event`.
 - **Set `HVAC_COOL_ALERT=0` in spring 2027**, or it emails every warm day.
 - **Shower predicates** in `attribution.py`; **#3** cold-weather aux suppression; a **recirc-pump
   analysis** (runs land in `recirc` from 2026-11-13, pushed by home-assistant; nothing reads it
