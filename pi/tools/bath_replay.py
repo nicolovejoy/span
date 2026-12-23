@@ -32,7 +32,7 @@ PASS_EVERY = timedelta(minutes=10)       # bath_detector --loop's default interv
 STEP = timedelta(minutes=attribution.INTERVAL_MINUTES)
 CHANGED_MIN = 5.0
 
-Replay = namedtuple("Replay", "found rejected passes")
+Replay = namedtuple("Replay", "found rejected heating passes")
 Comparison = namedtuple("Comparison", "matched added removed changed")
 
 
@@ -40,13 +40,14 @@ def parse(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
-def load(export: Path) -> tuple[list, list, list]:
-    """(timeline, sub-panel levels, stored baths), each in time order."""
+def load(export: Path) -> tuple[list, list, list, list]:
+    """(timeline, sub-panel levels, stored baths, outdoor temperatures), each in
+    time order."""
     with open(export / "timeline.jsonl") as f:
         timeline = [json.loads(line) for line in f]
     for i in timeline:
         i["start"] = parse(i["start"])
-    levels, baths = [], []
+    levels, baths, temps = [], [], []
     with open(export / "other.jsonl") as f:
         for row in map(json.loads, f):
             if row[0] == "sub":
@@ -54,9 +55,12 @@ def load(export: Path) -> tuple[list, list, list]:
             elif row[0] == "bath":
                 baths.append({"start": parse(row[1]), "duration_min": row[2],
                               "energy_kwh": row[3], "hp_mean_power_w": row[4]})
+            elif row[0] == "wx" and row[2] == "temp_f":
+                temps.append({"time": parse(row[1]), "temp_f": row[3]})
     for rows in (timeline, levels, baths):
         rows.sort(key=lambda r: r["start"])
-    return timeline, levels, baths
+    temps.sort(key=lambda r: r["time"])
+    return timeline, levels, baths, temps
 
 
 def match_range(event: dict) -> tuple[datetime, datetime]:
@@ -68,10 +72,12 @@ def match_range(event: dict) -> tuple[datetime, datetime]:
 
 class Memory:
     """In-memory stand-ins for bath_detector's InfluxDB functions, as seen at
-    `now`: a 5-min bucket is visible only once it has ended."""
+    `now`: a 5-min bucket is visible only once it has ended, a temperature
+    reading only from its own time."""
 
-    def __init__(self, timeline: list[dict], levels: list[dict]):
-        self.timeline, self.levels = timeline, levels
+    def __init__(self, timeline: list[dict], levels: list[dict], temps: list[dict] = ()):
+        self.timeline, self.levels, self.temps = timeline, levels, temps
+        self._temp_times = [r["time"] for r in temps]
         self._timeline_starts = [r["start"] for r in timeline]
         self._level_starts = [r["start"] for r in levels]
         self.written = []         # in time order
@@ -89,6 +95,12 @@ class Memory:
         return self._visible(self.levels, self._level_starts,
                              start - STEP + timedelta.resolution, stop)
 
+    def query_outdoor_temp(self, _api, at):
+        i = bisect_right(self._temp_times, min(at, self.now)) - 1
+        if i < 0 or self._temp_times[i] < at - timedelta(minutes=bd.TEMP_MAX_AGE_MINUTES):
+            return None
+        return self.temps[i]["temp_f"]
+
     def event_already_stored(self, _api, event):
         lo, hi = match_range(event)
         return any(lo <= e["start"] < hi for e in reversed(self.written))
@@ -97,17 +109,25 @@ class Memory:
         self.written.append(event)
 
 
-def replay(timeline: list[dict], levels: list[dict]) -> Replay:
+def replay(timeline: list[dict], levels: list[dict], temps: list[dict] = ()) -> Replay:
     """Run normal_run every PASS_EVERY from the first interval to the last."""
-    memory = Memory(timeline, levels)
-    rejected = {}
+    memory = Memory(timeline, levels, temps)
+    rejected, heating = {}, {}
     real_overlaps = bd.overlaps_heated_wash
+    real_is_heating = bd.is_heating_run
 
     def observed_overlaps(api, event):
         """The real washer check, noting what it rejects."""
         hit = real_overlaps(api, event)
         if hit:
             rejected[event["start"]] = event
+        return hit
+
+    def observed_is_heating(api, event):
+        """The real cold-weather check, noting what it rejects."""
+        hit = real_is_heating(api, event)
+        if hit:
+            heating[event["start"]] = event
         return hit
 
     level = bd.logger.level
@@ -119,7 +139,9 @@ def replay(timeline: list[dict], levels: list[dict]) -> Replay:
                 query_sub_panel_levels=memory.query_sub_panel_levels,
                 event_already_stored=memory.event_already_stored,
                 write_bath_event=memory.write_bath_event,
-                overlaps_heated_wash=observed_overlaps):
+                query_outdoor_temp=memory.query_outdoor_temp,
+                overlaps_heated_wash=observed_overlaps,
+                is_heating_run=observed_is_heating):
             client = mock.Mock()
             now, last = timeline[0]["start"], timeline[-1]["start"] + STEP
             while now < last + PASS_EVERY:      # the last pass sees everything
@@ -130,7 +152,8 @@ def replay(timeline: list[dict], levels: list[dict]) -> Replay:
     finally:
         bd.logger.setLevel(level)
     return Replay(sorted(memory.written, key=lambda e: e["start"]),
-                  [rejected[k] for k in sorted(rejected)], passes)
+                  [rejected[k] for k in sorted(rejected)],
+                  [heating[k] for k in sorted(heating)], passes)
 
 
 def compare(found: list[dict], stored: list[dict]) -> Comparison:
@@ -194,8 +217,8 @@ def section(title: str, events: list[dict]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("export", nargs="?", type=Path, default=DEFAULT_EXPORT)
-    timeline, levels, stored = load(parser.parse_args().export)
-    result = replay(timeline, levels)
+    timeline, levels, stored, temps = load(parser.parse_args().export)
+    result = replay(timeline, levels, temps)
     c = compare(result.found, stored)
 
     print("Bath replay, times Pacific")
@@ -209,6 +232,7 @@ def main():
     print(f"  {'removed':<28}{len(c.removed)}")
     print(f"  {'changed':<28}{len(c.changed)}")
     print(f"  {'washer rejections':<28}{len(result.rejected)}")
+    print(f"  {'heating rejections':<28}{len(result.heating)}")
     print(f"  {'starting 00:00-06:00':<28}{len(overnight(result.found))} found, "
           f"{len(overnight(stored))} stored")
 
@@ -220,6 +244,7 @@ def main():
 
     section("Starting 00:00-06:00, found", overnight(result.found))
     section("Washer rejections", result.rejected)
+    section("Heating rejections", result.heating)
     section("Added (found, no stored match)", c.added)
     section("Removed (stored, no found match)", c.removed)
     print(f"\nChanged (stored -> found): {len(c.changed)}")
