@@ -4,6 +4,24 @@ Settled narrative moved out of `CLAUDE.md`: how things came to be, incident time
 
 ## Build log
 
+### Panel-restart note in the anomaly email, dropped (2026-12-23)
+
+The Next Steps item read: "Panel restarts in the anomaly email: surface `panel_lifecycle`, so a
+restart is not reported as usage." Checked against the Pi's data on 2026-12-23 and dropped.
+
+- `panel_lifecycle` held 5 rows since the v2 cutover (2026-11-05), all `state=ready`: two at the
+  cutover (2026-11-06 01:34Z), then 2026-11-14 10:37Z, 2026-11-21 10:30Z and 2026-12-16 10:31Z.
+  None of the last three has a counter reset behind it; they look like MQTT reconnects, which
+  re-emit the retained state by design (`PanelState.reset_lifecycle`).
+- The one real counter reset in that period, 2026-11-27 08:41Z (00:41 Pacific; all 21 circuits'
+  `consumed_energy_wh` stepped down in the same snapshot, three stale polls 08:40:16 to 08:41:16Z),
+  has no `panel_lifecycle` row. Why the collector saw no state change was not investigated.
+- The reset did not distort totals: panel kWh for the Pacific days 26, 27 and 28 November were
+  33.6, 31.1 and 27.2 (circuit counters 30.1, 28.4, 24.5). The rollup's plausible-step rule is
+  enough. Whether an anomaly email went out on the 27th was not checked.
+- If a restart note is ever wanted, the reliable signal is a negative `difference()` on
+  `consumed_energy_wh` across every circuit in one snapshot, not `panel_lifecycle`.
+
 ### CLAUDE.md Architecture section before the halving (moved 2026-12-22)
 
 - `pi/` - Docker stack for Pi deployment (11 services)

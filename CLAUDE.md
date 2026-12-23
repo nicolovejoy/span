@@ -149,6 +149,10 @@ auto-deployed from GitHub pushes. Deploy and auth setup: `docs/web-deploy.md`.
 - A separate heat-pump fault rule (aux heat on a warm day): declined 2026-11-23.
 - A weather-adjusted "expected kWh" in the weekly email: tested and rejected.
 - The dashboard is publicly reachable on purpose.
+- A "panel restarted" note in the anomaly email: dropped 2026-12-23. The rollups already keep a
+  restart out of the totals, and `panel_lifecycle` is not a restart signal (it logs MQTT
+  reconnects and missed the one real counter reset since the v2 cutover). If ever wanted, detect
+  every circuit's counter stepping down in one snapshot. Evidence: `docs/history.md`.
 
 ## Next Steps
 
@@ -157,8 +161,6 @@ Start at `docs/roadmap.md`. Near-term:
 - **Washer runs as their own event** (#17 part 2; dryer shipped 2026-12-21). Only heated washes
   show as a rise on the sub-panel (48 in 2026, against 105 dryer loads); a cold wash is jitter only.
 - **Charger ground truth:** reconcile `wall_connector` against `charge_event`.
-- **Panel restarts in the anomaly email:** surface `panel_lifecycle`, so a restart is not reported
-  as usage.
 - **Set `HVAC_COOL_ALERT=0` in spring 2027**, or it emails every warm day.
 - **Shower predicates** in `attribution.py`; **#3** cold-weather aux suppression; a **recirc-pump
   analysis** (runs land in `recirc` from 2026-11-13, pushed by home-assistant; nothing reads it
