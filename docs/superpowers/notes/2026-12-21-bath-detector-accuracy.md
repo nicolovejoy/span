@@ -1,6 +1,7 @@
 # Bath detector accuracy: what we know (2026-12-21)
 
-Status: plan steps 1-4 (section 7) built on branch `bath-accuracy`, not deployed; results in section 9.
+Status: plan steps 1-4 (section 7) merged and deployed 2026-12-21; results in section 9. Step 5
+(sections 10-11) is built on branch `bath-cold-rule`, not deployed.
 Sections 1-6 describe the detector before that change. After they were written the
 five confirmed false `bath_event` points in section 2 were deleted (2026-12-21, Nico's OK; 208 remain),
 so counts below are from before that. Export of all originals:
@@ -237,6 +238,8 @@ false events for one run, so duplicates are possible but did not occur in the ye
 
 ### Before deploying
 
+Done 2026-12-21: deployed, and the 7-day backtest matched expectations.
+
 1. Run `--backtest --days 7` in the new image against the real InfluxDB: the washer query has only run
    against a fake. It should reject 12-21 11:40 and still list 12-16 02:45, 12-19 11:50 and 13:35.
 2. Do not run `--backfill`: it only adds, and would restore the deleted 12-16 and 12-19 events.
@@ -302,6 +305,11 @@ All five pass. 12-20 is found as one bath at 17:50 (45 min, 2.88 kWh, 3837 W). 1
 
 As in section 9, the replay reads settled labels and does not exercise the Flux queries, including the
 new weather query.
+
+Live and replay can read different temperatures for the same run: the poller writes the HH:00 reading
+at its next hourly poll, while a short run is first judged about 45-50 min after it starts. A first
+pass on a warmer previous-hour reading can store a marginal heating run, which is never removed. This
+should be rare, and it degrades to the behaviour before this rule.
 
 ### Before deploying
 

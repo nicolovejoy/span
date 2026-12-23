@@ -121,6 +121,8 @@ def is_heating_run(query_api, event: dict) -> bool:
     """Whether `event` peaked too low for hot water at the outdoor temperature
     when it started: then it is space heating, not a bath. No temperature means
     the run is kept."""
+    # Both log lines below (rule skipped for missing weather, run rejected as
+    # heating) repeat on each pass while the run is in the lookback, by design.
     temp = query_outdoor_temp(query_api, event["start"])
     start = event["start"].astimezone(LOCAL_TZ).strftime('%Y-%m-%d %H:%M')
     if temp is None:
@@ -128,7 +130,6 @@ def is_heating_run(query_api, event: dict) -> bool:
         return False
     if not attribution.is_space_heating(event["hp_peak_5min_w"], temp):
         return False
-    # Logged again on each pass while the run is in the lookback.
     logger.info(f"Not a bath, heating: {start}-"
                 f"{event['end'].astimezone(LOCAL_TZ).strftime('%H:%M')}, "
                 f"peak {event['hp_peak_5min_w']:.0f} W at {temp:.0f}F")
@@ -189,7 +190,7 @@ def backtest(client: InfluxDBClient, days: int, write: bool = False,
 
     Writing only adds: a stored event is never updated or removed, so this is not
     a rebuild. With the cold-weather rule it no longer re-adds the 12-16 and
-    12-19 (2026) false baths deleted by hand."""
+    12-19 (2026) false baths deleted by hand, per the offline replay."""
     query_api = client.query_api()
     write_api = client.write_api(write_options=SYNCHRONOUS) if write else None
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)

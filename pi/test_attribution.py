@@ -201,7 +201,8 @@ class ColdWeatherRuleTest(unittest.TestCase):
         self.assertFalse(at.is_space_heating(100.0, None))
 
     def test_known_2026_runs_fall_on_the_right_side(self):
-        # (peak 5-min W, outdoor F) from the notes, section 10
+        # (peak 5-min W, outdoor F) from the 2026 research data, consistent with
+        # section 10 of the notes
         self.assertTrue(at.is_space_heating(3257.0, 38.5))    # 12-16 02:45
         self.assertTrue(at.is_space_heating(2575.0, 38.8))    # 12-19 11:50
         self.assertTrue(at.is_space_heating(3438.0, 39.4))    # 12-19 13:35

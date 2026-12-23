@@ -1,6 +1,6 @@
 # Bath detector: cold-weather rule (design, 2026-12-22)
 
-Status: design approved by Nico 2026-12-22. Not built.
+Status: design approved by Nico 2026-12-22. Built on branch `bath-cold-rule`, not deployed.
 Background and the known cases: `docs/superpowers/notes/2026-12-21-bath-detector-accuracy.md`
 (this is its plan step 5; the measurements are in its section 10).
 
@@ -49,7 +49,7 @@ A rejected run is logged like a washer rejection ("Not a bath, heating: ...") an
    here. Slightly tighter on hot-water runs, but needs a new raw-data query per run and logic to find
    the true end of a run. It rejects the same runs, so the extra query buys nothing.
 3. **Join runs across defrost pauses before judging.** Planned last session so that 12-20 would
-   pass. Not needed: 12-20 passes unjoined (667 W under the line, margin 900). Joining at 5-minute
+   pass. Not needed: 12-20 passes unjoined (410 W under the line, margin 900). Joining at 5-minute
    detail also merges the 12-12 heating run into the confirmed bath after it, giving one 110-minute
    bath with too much energy. Dropped. The cost: 12-20 is stored as 45 minutes and misses its last
    20 minutes.
