@@ -597,6 +597,60 @@ def car_stats(car_daily: dict[date, float], week_start: date) -> dict:
     }
 
 
+CAR_DATA_START = date(2026, 1, 3)   # first Pacific day with charger-circuit data
+
+
+def car_period_stats(car_daily: dict[date, float], as_of: date) -> dict:
+    """The briefing's car month/year line: charger-circuit kWh and energy-only
+    cost for the calendar month to `as_of` (inclusive), the same days of the
+    previous month, and the calendar year to `as_of`. Sums are floored at zero.
+    A year starts at CAR_DATA_START when that falls in it. In the first six days
+    of a month, closed_month is the whole previous month (and in January
+    closed_year the whole previous year), since a Sunday `as_of` usually misses
+    a period's last day; otherwise both are None."""
+    def through(lo: date, hi: date) -> float:
+        return max(0.0, _sum_days(car_daily, lo, hi + timedelta(days=1)))
+
+    month_lo = date(as_of.year, as_of.month, 1)
+    prev_y, prev_m = add_months(as_of.year, as_of.month, -1)
+    prev_lo = date(prev_y, prev_m, 1)
+    prev_hi = date(prev_y, prev_m, min(as_of.day, calendar.monthrange(prev_y, prev_m)[1]))
+    jan1 = date(as_of.year, 1, 1)
+    year_lo = max(jan1, CAR_DATA_START)
+
+    closed_month = closed_year = None
+    if as_of.day <= 6:
+        hi = month_lo - timedelta(days=1)
+        lo = hi.replace(day=1)
+        kwh = through(lo, hi)
+        closed_month = {"lo": lo, "hi": hi, "kwh": kwh, "cost": round(kwh * ENERGY_RATE, 2)}
+        if as_of.month == 1:
+            start = date(hi.year, 1, 1)
+            lo = max(start, CAR_DATA_START)
+            kwh = through(lo, hi)
+            closed_year = {"lo": lo, "hi": hi, "kwh": kwh, "cost": round(kwh * ENERGY_RATE, 2),
+                           "partial": lo != start}
+
+    month_kwh = through(month_lo, as_of)
+    year_kwh = through(year_lo, as_of)
+    return {
+        "month_lo": month_lo,
+        "month_hi": as_of,
+        "month_kwh": month_kwh,
+        "month_cost": round(month_kwh * ENERGY_RATE, 2),
+        "prev_lo": prev_lo,
+        "prev_hi": prev_hi,
+        "prev_kwh": through(prev_lo, prev_hi),
+        "year_lo": year_lo,
+        "year_hi": as_of,
+        "year_kwh": year_kwh,
+        "year_cost": round(year_kwh * ENERGY_RATE, 2),
+        "year_partial": year_lo != jan1,
+        "closed_month": closed_month,
+        "closed_year": closed_year,
+    }
+
+
 def range_label(lo: date, hi: date) -> str:
     """Inclusive range lo..hi as "Nov 3–9, 2025" or "Oct 20–Nov 23, 2025"."""
     if lo == hi:
@@ -693,6 +747,8 @@ class WeeklyContext:
     yoy: dict = field(default_factory=dict)
     # The car (CHARGE_CIRCUIT) on its own line: car_stats(). Empty = no car line.
     car: dict = field(default_factory=dict)
+    # The car's month and year to date: car_period_stats(). Empty = no month/year line.
+    car_periods: dict = field(default_factory=dict)
     # kWh of each dryer_event started in the target week. Empty = no dryer line.
     dryer_kwh: list[float] = field(default_factory=list)
 
@@ -884,7 +940,8 @@ def build_weekly_context(query_api, week_start: date) -> WeeklyContext:
         week_by_day=week_by_day, trend=trend, month_trend=month_trend,
         hvac_modes=hvac_modes, hvac_modes_prev=hvac_modes_prev,
         long_weeks=long_weeks, yoy=yoy, temp_f=temp_f, temp_f_prev=temp_f_prev,
-        car=car_stats(car_daily, week_start), dryer_kwh=dryer_kwh,
+        car=car_stats(car_daily, week_start), car_periods=car_period_stats(car_daily, week_end),
+        dryer_kwh=dryer_kwh,
     )
 
 
@@ -1223,6 +1280,39 @@ def render_car_line(ctx: WeeklyContext) -> str:
             f'&middot; 12-wk avg {c["avg12_kwh"]:.1f} kWh.</p>')
 
 
+def _car_year_label(lo: date, partial: bool) -> str:
+    return f'{lo.year} since {lo.strftime("%b %-d")}' if partial else f'{lo.year}'
+
+
+def render_car_period_line(ctx: WeeklyContext) -> str:
+    """The car's month and year to date, under the weekly car line, plus the
+    finished month's (and year's) totals just after it ends. Stands alone: it
+    shows on a week with no charging, when render_car_line is hidden. Hidden
+    without data or when every kWh in it rounds to 0.0."""
+    p = ctx.car_periods
+    if not p:
+        return ""
+    closed_month, closed_year = p["closed_month"], p["closed_year"]
+    figures = [p["month_kwh"], p["prev_kwh"], p["year_kwh"]]
+    figures += [c["kwh"] for c in (closed_month, closed_year) if c]
+    if all(round(kwh, 1) == 0 for kwh in figures):
+        return ""
+    month = range_label(p["month_lo"], p["month_hi"]).rsplit(",", 1)[0]
+    prev = range_label(p["prev_lo"], p["prev_hi"]).rsplit(",", 1)[0]
+    text = (f'Car in {p["month_lo"].strftime("%B")} ({month}): '
+            f'<strong>{p["month_kwh"]:.1f} kWh</strong> (${p["month_cost"]:,.2f}); '
+            f'{prev}: {p["prev_kwh"]:.1f} kWh. '
+            f'{_car_year_label(p["year_lo"], p["year_partial"])}: '
+            f'<strong>{p["year_kwh"]:,.0f} kWh</strong> (${p["year_cost"]:,.2f}).')
+    if closed_month:
+        text += (f' All of {closed_month["lo"].strftime("%B")}: '
+                 f'<strong>{closed_month["kwh"]:.1f} kWh</strong> (${closed_month["cost"]:,.2f}).')
+    if closed_year:
+        text += (f' All of {_car_year_label(closed_year["lo"], closed_year["partial"])}: '
+                 f'<strong>{closed_year["kwh"]:,.0f} kWh</strong> (${closed_year["cost"]:,.2f}).')
+    return f'\n<p style="font-size:13px;color:#444;">{text}</p>'
+
+
 def render_headline(ctx: WeeklyContext) -> str:
     h = ctx.headline
     week_delta = _delta_arrow_pct(h["delta_vs_last_week_pct"], " vs last week")
@@ -1234,7 +1324,7 @@ def render_headline(ctx: WeeklyContext) -> str:
     return f'''<h2>Weekly Energy Report &mdash; {ctx.date_str}</h2>
 <p style="font-size:15px;">
 <strong>House: {h["kwh"]:.1f} kWh</strong> (${h["cost"]:.2f}){week_delta}{avg_delta}{long_delta}.{mover}
-</p>{render_yoy_line(ctx)}{render_car_line(ctx)}'''
+</p>{render_yoy_line(ctx)}{render_car_line(ctx)}{render_car_period_line(ctx)}'''
 
 
 def _delta_arrow_pct(pct: float | None, suffix: str) -> str:
