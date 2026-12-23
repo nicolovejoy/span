@@ -55,15 +55,17 @@ def framed(run):
 
 
 class FakeInflux:
-    """Serves hvac_mode rows, stored bath_event starts and 5-min sub-panel
-    levels by time range."""
+    """Serves hvac_mode rows, stored bath_event starts, 5-min sub-panel
+    levels and outdoor temperatures by time range."""
 
     def __init__(self, baths, stored=(), first=utc(2026, 1, 10), days=1,
-                 levels=None):
+                 levels=None, temps=None):
         """`baths` is (start, n_intervals) pairs on an otherwise idle timeline.
-        `levels` maps a bucket start to its sub-panel watts."""
+        `levels` maps a bucket start to its sub-panel watts, `temps` a time to
+        its outdoor temp_f."""
         self.levels = levels or {}
         self.level_queries = []
+        self.temps = temps or {}
         self.timeline = intervals(first, 288 * days, "idle", 0.0)
         for start, n in baths:
             for row in self.timeline:
@@ -86,6 +88,10 @@ class FakeInflux:
             records = [types.SimpleNamespace(get_time=lambda t=t: t,
                                              get_value=lambda w=w: w)
                        for t, w in sorted(self.levels.items()) if lo <= t < hi]
+        elif '"weather"' in flux:
+            assert '"temp_f"' in flux and "last()" in flux, flux
+            records = [types.SimpleNamespace(get_value=lambda v=v: v)
+                       for t, v in sorted(self.temps.items()) if lo <= t < hi][-1:]
         elif '"bath_event"' in flux:
             n = sum(lo <= t < hi for t in self.stored)
             records = [types.SimpleNamespace(get_value=lambda: n)] if n else []
@@ -284,6 +290,78 @@ class WasherCheckTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             bd.backtest(db, 1, now=self.AFTER)
         self.assertIn("Total events detected: 0", out.getvalue())
+
+
+class ColdRuleTest(unittest.TestCase):
+    START = utc(2026, 1, 10, 3, 0)        # 19:00 Pacific, a 30 min run
+    AFTER = utc(2026, 1, 10, 4, 0)
+
+    def db(self, temps, hp_mean=3200.0, levels=None):
+        """`temps` maps minutes relative to the run's start to temp_f."""
+        db = FakeInflux([], levels=levels, temps={
+            self.START + timedelta(minutes=m): v for m, v in temps.items()})
+        db.timeline = framed(intervals(self.START, 6, "hot_water", hp_mean))
+        return db
+
+    def written(self, db):
+        run_at(db, self.AFTER)
+        return db.written
+
+    def test_low_peak_run_on_a_cold_day_is_not_written(self):
+        db = self.db({-60: 38.0})
+        with self.assertLogs(bd.logger, "INFO") as logs:
+            self.assertEqual(self.written(db), [])
+        self.assertIn("INFO:bath_detector:Not a bath, heating: "
+                      "2026-01-09 19:00-19:30, peak 3200 W at 38F", logs.output)
+
+    def test_same_run_on_a_warm_day_is_written(self):
+        self.assertEqual(len(self.written(self.db({-60: 62.0}))), 1)
+
+    def test_high_peak_run_on_a_cold_day_is_written(self):
+        self.assertEqual(len(self.written(self.db({-60: 38.0}, hp_mean=4300.0))), 1)
+
+    def test_no_weather_keeps_the_bath_and_logs_it(self):
+        with self.assertLogs(bd.logger, "INFO") as logs:
+            self.assertEqual(len(self.written(self.db({}))), 1)
+        self.assertIn("INFO:bath_detector:No outdoor temperature for "
+                      "2026-01-09 19:00, cold-weather rule skipped", logs.output)
+
+    def test_temperature_older_than_3_hours_is_ignored(self):
+        self.assertEqual(len(self.written(self.db({-181: 38.0}))), 1)
+
+    def test_temperature_exactly_3_hours_old_is_used(self):
+        self.assertEqual(self.written(self.db({-180: 38.0})), [])
+
+    def test_temperature_at_the_run_start_is_used(self):
+        self.assertEqual(self.written(self.db({0: 38.0})), [])
+
+    def test_temperature_after_the_run_start_is_ignored(self):
+        self.assertEqual(len(self.written(self.db({5: 38.0}))), 1)
+
+    def test_latest_of_several_readings_is_used(self):
+        self.assertEqual(self.written(self.db({-120: 62.0, -30: 38.0})), [])
+
+    def test_rejected_run_is_not_written_on_later_passes(self):
+        db = self.db({-60: 38.0})
+        with self.assertLogs(bd.logger, "DEBUG") as logs:
+            for i in range(5):
+                run_at(db, self.AFTER + timedelta(minutes=10 * i))
+        self.assertEqual(db.written, [])
+        rejections = [r for r in logs.records if "heating" in r.getMessage()]
+        self.assertEqual([r.levelname for r in rejections], ["INFO"] * 5)
+
+    def test_backtest_applies_the_rule(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bd.backtest(self.db({-60: 38.0}), 1, now=self.AFTER)
+        self.assertIn("Total events detected: 0", out.getvalue())
+        self.assertNotIn("HP avg", out.getvalue())
+
+    def test_washer_rejection_does_not_read_the_temperature(self):
+        levels = wash(self.START - timedelta(minutes=5), 4)
+        with mock.patch.object(bd, "query_outdoor_temp") as temp:
+            self.assertEqual(self.written(self.db({}, levels=levels)), [])
+        temp.assert_not_called()
 
 
 class LogTimeTest(unittest.TestCase):
