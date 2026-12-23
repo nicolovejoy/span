@@ -300,10 +300,51 @@ class CarPeriodStatsTest(unittest.TestCase):
         s = dr.car_period_stats({}, date(2026, 12, 20))
         for key in ("month_kwh", "month_cost", "prev_kwh", "year_kwh", "year_cost"):
             self.assertEqual(s[key], 0.0, key)
+        self.assertIsNone(s["closed_month"])
+        self.assertIsNone(s["closed_year"])
 
     def test_negative_sum_is_floored_at_zero(self):
         s = dr.car_period_stats({date(2026, 12, 5): -2.0, date(2026, 12, 6): 0.5}, date(2026, 12, 20))
         self.assertEqual(s["month_kwh"], 0.0)
+
+    def test_first_week_of_january_closes_december_and_the_partial_year(self):
+        car = self.daily(date(2026, 1, 1), date(2026, 12, 27), 1.0)
+        car.update(self.daily(date(2026, 12, 28), date(2026, 12, 31), 5.0))
+        car.update(self.daily(date(2027, 1, 1), date(2027, 1, 3), 2.0))
+        s = dr.car_period_stats(car, date(2027, 1, 3))
+        month, year = s["closed_month"], s["closed_year"]
+        self.assertEqual((month["lo"], month["hi"]), (date(2026, 12, 1), date(2026, 12, 31)))
+        self.assertAlmostEqual(month["kwh"], 47.0)   # 27 x 1 + Dec 28-31 x 5
+        self.assertEqual(month["cost"], round(47.0 * dr.ENERGY_RATE, 2))
+        self.assertEqual((year["lo"], year["hi"]), (date(2026, 1, 3), date(2026, 12, 31)))
+        self.assertAlmostEqual(year["kwh"], 379.0)   # Jan 3-Dec 27 is 359 days, + 20
+        self.assertEqual(year["cost"], round(379.0 * dr.ENERGY_RATE, 2))
+        self.assertTrue(year["partial"])
+        self.assertAlmostEqual(s["month_kwh"], 6.0)
+
+    def test_full_previous_year_is_not_partial(self):
+        s = dr.car_period_stats({}, date(2028, 1, 2))
+        self.assertEqual(s["closed_year"]["lo"], date(2027, 1, 1))
+        self.assertFalse(s["closed_year"]["partial"])
+
+    def test_no_closing_totals_from_the_seventh_on(self):
+        for as_of in (date(2027, 2, 7), date(2027, 3, 7), date(2027, 1, 10)):
+            s = dr.car_period_stats({}, as_of)
+            self.assertIsNone(s["closed_month"], as_of)
+            self.assertIsNone(s["closed_year"], as_of)
+
+    def test_first_days_of_march_close_february_but_no_year(self):
+        car = self.daily(date(2027, 2, 1), date(2027, 2, 28), 1.0)
+        for day in range(1, 7):
+            s = dr.car_period_stats(car, date(2027, 3, day))
+            self.assertEqual((s["closed_month"]["lo"], s["closed_month"]["hi"]),
+                             (date(2027, 2, 1), date(2027, 2, 28)))
+            self.assertAlmostEqual(s["closed_month"]["kwh"], 28.0)
+            self.assertIsNone(s["closed_year"])
+
+    def test_closed_month_is_floored_at_zero(self):
+        s = dr.car_period_stats({date(2027, 2, 5): -2.0}, date(2027, 3, 6))
+        self.assertEqual(s["closed_month"]["kwh"], 0.0)
 
 
 class BaselineHelpersTest(unittest.TestCase):
@@ -585,8 +626,11 @@ CAR_PERIODS = {
     "month_lo": date(2026, 12, 1), "month_hi": date(2026, 12, 20), "month_kwh": 242.3, "month_cost": 30.07,
     "prev_lo": date(2026, 11, 1), "prev_hi": date(2026, 11, 20), "prev_kwh": 187.0,
     "year_lo": date(2026, 1, 3), "year_hi": date(2026, 12, 20), "year_kwh": 3410.2, "year_cost": 423.18,
-    "year_partial": True,
+    "year_partial": True, "closed_month": None, "closed_year": None,
 }
+CLOSED_MONTH = {"lo": date(2026, 12, 1), "hi": date(2026, 12, 31), "kwh": 250.0, "cost": 31.03}
+CLOSED_YEAR = {"lo": date(2026, 1, 3), "hi": date(2026, 12, 31), "kwh": 3410.2, "cost": 423.18,
+               "partial": True}
 
 
 class RenderTest(unittest.TestCase):
@@ -675,13 +719,24 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(dr.render_car_line(self.make_ctx()), "")
 
     def test_car_period_line_exact_text(self):
-        month = dr.range_label(date(2026, 12, 1), date(2026, 12, 20)).rsplit(",", 1)[0]
-        prev = dr.range_label(date(2026, 11, 1), date(2026, 11, 20)).rsplit(",", 1)[0]
         self.assertEqual(
             dr.render_car_period_line(self.make_ctx(car_periods=CAR_PERIODS)),
-            f'\n<p style="font-size:13px;color:#444;">Car so far this month ({month}): '
-            f'<strong>242.3 kWh</strong> ($30.07); {prev}: 187.0 kWh. '
+            '\n<p style="font-size:13px;color:#444;">Car in December (Dec 1–20): '
+            '<strong>242.3 kWh</strong> ($30.07); Nov 1–20: 187.0 kWh. '
             '2026 since Jan 3: <strong>3,410 kWh</strong> ($423.18).</p>')
+
+    def test_car_period_line_appends_the_closing_totals(self):
+        periods = {**CAR_PERIODS, "closed_month": CLOSED_MONTH, "closed_year": CLOSED_YEAR}
+        line = dr.render_car_period_line(self.make_ctx(car_periods=periods))
+        self.assertTrue(line.endswith(
+            '($423.18). All of December: <strong>250.0 kWh</strong> ($31.03). '
+            'All of 2026 since Jan 3: <strong>3,410 kWh</strong> ($423.18).</p>'), line)
+        self.assertEqual(line.count("<p "), 1)
+
+    def test_car_period_line_closed_full_year_has_no_since(self):
+        closed = {**CLOSED_YEAR, "lo": date(2027, 1, 1), "hi": date(2027, 12, 31), "partial": False}
+        line = dr.render_car_period_line(self.make_ctx(car_periods={**CAR_PERIODS, "closed_year": closed}))
+        self.assertIn("All of 2027: <strong>3,410 kWh</strong>", line)
 
     def test_car_period_line_full_year_has_no_since(self):
         periods = {**CAR_PERIODS, "year_lo": date(2027, 1, 1), "year_hi": date(2027, 12, 20),
@@ -692,14 +747,21 @@ class RenderTest(unittest.TestCase):
         self.assertIn("($1,234.56)", line)
         self.assertIn("($1,000.50)", line)
 
-    def test_car_period_line_hidden_without_data_or_a_zero_year(self):
+    def test_car_period_line_hidden_without_data_or_when_all_zero(self):
         self.assertEqual(dr.render_car_period_line(self.make_ctx()), "")
-        periods = {**CAR_PERIODS, "year_kwh": 0.04}
+        periods = {**CAR_PERIODS, "month_kwh": 0.0, "prev_kwh": 0.04, "year_kwh": 0.04,
+                   "closed_month": {**CLOSED_MONTH, "kwh": 0.0}, "closed_year": {**CLOSED_YEAR, "kwh": 0.04}}
         self.assertEqual(dr.render_car_period_line(self.make_ctx(car_periods=periods)), "")
+
+    def test_car_period_line_shown_in_january_when_only_earlier_periods_charged(self):
+        zero = {**CAR_PERIODS, "month_kwh": 0.0, "prev_kwh": 0.0, "year_kwh": 0.0}
+        for periods in ({**zero, "prev_kwh": 12.0}, {**zero, "closed_month": CLOSED_MONTH},
+                        {**zero, "closed_year": CLOSED_YEAR}):
+            self.assertIn("Car in December", dr.render_car_period_line(self.make_ctx(car_periods=periods)))
 
     def test_car_period_line_follows_the_weekly_car_line(self):
         html = dr.render_headline(self.make_ctx(car=CAR, car_periods=CAR_PERIODS))
-        self.assertLess(html.index("Car (EV charging"), html.index("Car so far this month"))
+        self.assertLess(html.index("Car (EV charging"), html.index("Car in December"))
 
     def test_car_period_line_shown_on_a_zero_charging_week_in_html_and_text(self):
         from email_kit import html_to_text
@@ -707,8 +769,8 @@ class RenderTest(unittest.TestCase):
                "avg12_kwh": 42.1}
         html = dr.build_weekly_html(self.make_ctx(car=car, car_periods=CAR_PERIODS))
         self.assertNotIn("Car (EV charging, not in", html)
-        self.assertIn("Car so far this month", html)
-        self.assertIn("Car so far this month", html_to_text(html))
+        self.assertIn("Car in December", html)
+        self.assertIn("Car in December", html_to_text(html))
 
     def test_dryer_line_counts_loads_but_keeps_the_energy_of_short_bursts(self):
         ctx = self.make_ctx(dryer_kwh=[2.5, 0.4, 3.1])

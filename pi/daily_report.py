@@ -604,7 +604,10 @@ def car_period_stats(car_daily: dict[date, float], as_of: date) -> dict:
     """The briefing's car month/year line: charger-circuit kWh and energy-only
     cost for the calendar month to `as_of` (inclusive), the same days of the
     previous month, and the calendar year to `as_of`. Sums are floored at zero.
-    The year starts at CAR_DATA_START when that falls in as_of's year."""
+    A year starts at CAR_DATA_START when that falls in it. In the first six days
+    of a month, closed_month is the whole previous month (and in January
+    closed_year the whole previous year), since a Sunday `as_of` usually misses
+    a period's last day; otherwise both are None."""
     def through(lo: date, hi: date) -> float:
         return max(0.0, _sum_days(car_daily, lo, hi + timedelta(days=1)))
 
@@ -614,6 +617,19 @@ def car_period_stats(car_daily: dict[date, float], as_of: date) -> dict:
     prev_hi = date(prev_y, prev_m, min(as_of.day, calendar.monthrange(prev_y, prev_m)[1]))
     jan1 = date(as_of.year, 1, 1)
     year_lo = max(jan1, CAR_DATA_START)
+
+    closed_month = closed_year = None
+    if as_of.day <= 6:
+        hi = month_lo - timedelta(days=1)
+        lo = hi.replace(day=1)
+        kwh = through(lo, hi)
+        closed_month = {"lo": lo, "hi": hi, "kwh": kwh, "cost": round(kwh * ENERGY_RATE, 2)}
+        if as_of.month == 1:
+            start = date(hi.year, 1, 1)
+            lo = max(start, CAR_DATA_START)
+            kwh = through(lo, hi)
+            closed_year = {"lo": lo, "hi": hi, "kwh": kwh, "cost": round(kwh * ENERGY_RATE, 2),
+                           "partial": lo != start}
 
     month_kwh = through(month_lo, as_of)
     year_kwh = through(year_lo, as_of)
@@ -630,6 +646,8 @@ def car_period_stats(car_daily: dict[date, float], as_of: date) -> dict:
         "year_kwh": year_kwh,
         "year_cost": round(year_kwh * ENERGY_RATE, 2),
         "year_partial": year_lo != jan1,
+        "closed_month": closed_month,
+        "closed_year": closed_year,
     }
 
 
@@ -1262,22 +1280,37 @@ def render_car_line(ctx: WeeklyContext) -> str:
             f'&middot; 12-wk avg {c["avg12_kwh"]:.1f} kWh.</p>')
 
 
+def _car_year_label(lo: date, partial: bool) -> str:
+    return f'{lo.year} since {lo.strftime("%b %-d")}' if partial else f'{lo.year}'
+
+
 def render_car_period_line(ctx: WeeklyContext) -> str:
-    """The car's month and year to date, under the weekly car line. Stands alone:
-    it shows on a week with no charging, when render_car_line is hidden. Hidden
-    without data or when the year's kWh rounds to 0.0."""
+    """The car's month and year to date, under the weekly car line, plus the
+    finished month's (and year's) totals just after it ends. Stands alone: it
+    shows on a week with no charging, when render_car_line is hidden. Hidden
+    without data or when every kWh in it rounds to 0.0."""
     p = ctx.car_periods
-    if not p or round(p["year_kwh"], 1) == 0:
+    if not p:
+        return ""
+    closed_month, closed_year = p["closed_month"], p["closed_year"]
+    figures = [p["month_kwh"], p["prev_kwh"], p["year_kwh"]]
+    figures += [c["kwh"] for c in (closed_month, closed_year) if c]
+    if all(round(kwh, 1) == 0 for kwh in figures):
         return ""
     month = range_label(p["month_lo"], p["month_hi"]).rsplit(",", 1)[0]
     prev = range_label(p["prev_lo"], p["prev_hi"]).rsplit(",", 1)[0]
-    year = f'{p["year_lo"].year}'
-    if p["year_partial"]:
-        year += f' since {p["year_lo"].strftime("%b %-d")}'
-    return (f'\n<p style="font-size:13px;color:#444;">Car so far this month ({month}): '
+    text = (f'Car in {p["month_lo"].strftime("%B")} ({month}): '
             f'<strong>{p["month_kwh"]:.1f} kWh</strong> (${p["month_cost"]:,.2f}); '
             f'{prev}: {p["prev_kwh"]:.1f} kWh. '
-            f'{year}: <strong>{p["year_kwh"]:,.0f} kWh</strong> (${p["year_cost"]:,.2f}).</p>')
+            f'{_car_year_label(p["year_lo"], p["year_partial"])}: '
+            f'<strong>{p["year_kwh"]:,.0f} kWh</strong> (${p["year_cost"]:,.2f}).')
+    if closed_month:
+        text += (f' All of {closed_month["lo"].strftime("%B")}: '
+                 f'<strong>{closed_month["kwh"]:.1f} kWh</strong> (${closed_month["cost"]:,.2f}).')
+    if closed_year:
+        text += (f' All of {_car_year_label(closed_year["lo"], closed_year["partial"])}: '
+                 f'<strong>{closed_year["kwh"]:,.0f} kWh</strong> (${closed_year["cost"]:,.2f}).')
+    return f'\n<p style="font-size:13px;color:#444;">{text}</p>'
 
 
 def render_headline(ctx: WeeklyContext) -> str:
