@@ -209,7 +209,7 @@ git commit -m "feat: laundry detector writes wash_event"
 Decisions:
 
 1. `MODE_LABEL.wash = "Heated wash"`.
-2. `EVENT_COLOR.wash = "#8b5cf6"`.
+2. `EVENT_COLOR.wash = "#84cc16"` (lime; first planned as violet, which is the Appliances band).
 3. `queryEvents` adds `or r._measurement == "wash_event"` to its filter and maps that measurement to kind `"wash"`, reading `mean_power_w` / `max_power_w` as dryer does.
 4. A wash is treated exactly like a dryer run everywhere a kind is switched on: filled swatch in `EventList`, the same list-row detail (`"0.9 kW peak"` for `maxW: 900`), the same tooltip.
 5. Lane text: a wash block shows `MODE_LABEL.wash`. Other kinds keep what they show today.
@@ -278,7 +278,7 @@ git commit -m "feat: heated washes on the explorer events lane"
 ## After merge (done by the session, not by a task)
 
 1. Vercel deploys the web change on its own. Until the Pi has written events, the lane simply shows none.
-2. On the Pi: confirm `/home/nico/SPAN` is on `main` at the merge commit, then in `pi/` run `docker compose build laundry-detector` and `docker compose up -d --no-deps laundry-detector`.
-3. Dry run first: `docker compose run --rm --no-deps laundry-detector python laundry_detector.py --backtest --days 355`. Expect about 34 washes and no change to the dryer count.
-4. If the count is in that range, the same command with `--backfill` in place of `--backtest`. It is safe to repeat: both kinds are skipped when already stored.
-5. Smoke test: open https://span.pianohouseproject.org/?range=7d and look at Monday 21 December 2026. Pass: two violet blocks on the Events lane, about 11:40 and 14:05, labelled or listed as "Heated wash". Fail: no violet blocks, or a block labelled "wash".
+2. On the Pi: confirm `/home/nico/SPAN` is on `main` at the merge commit, then in `pi/` run `docker compose build laundry-detector`. Do not restart the service yet.
+3. Dry run on the new image first: `docker compose run --rm --no-deps laundry-detector python laundry_detector.py --backtest --days 355`. Expect about 34 washes and no change to the dryer count.
+4. If the count is in that range, `docker compose up -d --no-deps laundry-detector`, then the same command with `--backfill` in place of `--backtest`. It is safe to repeat: both kinds are skipped when already stored.
+5. Smoke test: open https://span.pianohouseproject.org/?range=7d and look at Monday 21 December 2026. Pass: two lime-green blocks on the Events lane, about 11:40 and 14:05, labelled or listed as "Heated wash". Fail: no lime-green blocks, or a block labelled "wash".
