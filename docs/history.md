@@ -4,6 +4,53 @@ Settled narrative moved out of `CLAUDE.md`: how things came to be, incident time
 
 ## Build log
 
+### Charger ground truth: `wall_connector` against `charge_event` (2026-12-23)
+
+Closed the Next Steps item "reconcile `wall_connector` against `charge_event`". Window:
+2026-10-29 (poller deployed) to 2026-12-23, 20 sessions. Per session, three numbers over the
+session padded by 20 min each side: the event's `energy_kwh`, the SPAN counter
+(`circuit.consumed_energy_wh`, tag `name` = `CHARGE_CIRCUIT`) and the charger's own
+`wall_connector.energy_wh`, each differenced.
+
+- **No charging is missed.** Charger total 498.8 kWh; the 20 session windows hold 493.5, and the
+  remaining 5.2 kWh accrued across the poller's two gaps (2026-11-08 and 2026-11-25, 1.5 h each),
+  both inside sessions. Energy outside `charge_event` sessions is about zero.
+- **SPAN reads about 1.5% above the charger.** Event energy / charger: 1.010 to 1.017 on every
+  full-power session (sum 505.1 against 493.5, less the gap). SPAN counter / charger: 1.013 to
+  1.020. The one slow session (2026-12-15 21:33, 229 min at about 7.8 kW) reads 1.002 and 1.004,
+  which fits wiring loss between panel and charger (loss falls with current) better than a fixed
+  meter offset. Not verified further.
+- **Event energy (mean power × duration) sits 0.1 to 0.7% under the SPAN counter**, so the two
+  SPAN-side methods agree.
+- The 2026-11-25 session shows 16.47 against 11.00 only because the poller gap swallowed the end
+  of it; the charger's cumulative counter caught up afterwards.
+- The charger counter never stepped backwards in the window. Its absolute value is still
+  unverified; nothing here needed it.
+- Trap for a repeat: a naive sum of positive SPAN counter steps over November double-counts
+  about 350 kWh at the 2026-11-27 counter reset (reads 0, returns lower). Use the rollups or
+  bound the steps.
+
+Consequence: EV figures in emails and `/trends` are panel-side energy, about 1.5% more than what
+the charger delivered. No code change.
+
+### Panel-restart note in the anomaly email, dropped (2026-12-23)
+
+The Next Steps item read: "Panel restarts in the anomaly email: surface `panel_lifecycle`, so a
+restart is not reported as usage." Checked against the Pi's data on 2026-12-23 and dropped.
+
+- `panel_lifecycle` held 5 rows since the v2 cutover (2026-11-05), all `state=ready`: two at the
+  cutover (2026-11-06 01:34Z), then 2026-11-14 10:37Z, 2026-11-21 10:30Z and 2026-12-16 10:31Z.
+  None of the last three has a counter reset behind it; they look like MQTT reconnects, which
+  re-emit the retained state by design (`PanelState.reset_lifecycle`).
+- The one real counter reset in that period, 2026-11-27 08:41Z (00:41 Pacific; all 21 circuits'
+  `consumed_energy_wh` stepped down in the same snapshot, three stale polls 08:40:16 to 08:41:16Z),
+  has no `panel_lifecycle` row. Why the collector saw no state change was not investigated.
+- The reset did not distort totals: panel kWh for the Pacific days 26, 27 and 28 November were
+  33.6, 31.1 and 27.2 (circuit counters 30.1, 28.4, 24.5). The rollup's plausible-step rule is
+  enough. Whether an anomaly email went out on the 27th was not checked.
+- If a restart note is ever wanted, the reliable signal is a negative `difference()` on
+  `consumed_energy_wh` across every circuit in one snapshot, not `panel_lifecycle`.
+
 ### CLAUDE.md Architecture section before the halving (moved 2026-12-22)
 
 - `pi/` - Docker stack for Pi deployment (11 services)
