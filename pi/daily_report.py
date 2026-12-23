@@ -597,6 +597,42 @@ def car_stats(car_daily: dict[date, float], week_start: date) -> dict:
     }
 
 
+CAR_DATA_START = date(2026, 1, 3)   # first Pacific day with charger-circuit data
+
+
+def car_period_stats(car_daily: dict[date, float], as_of: date) -> dict:
+    """The briefing's car month/year line: charger-circuit kWh and energy-only
+    cost for the calendar month to `as_of` (inclusive), the same days of the
+    previous month, and the calendar year to `as_of`. Sums are floored at zero.
+    The year starts at CAR_DATA_START when that falls in as_of's year."""
+    def through(lo: date, hi: date) -> float:
+        return max(0.0, _sum_days(car_daily, lo, hi + timedelta(days=1)))
+
+    month_lo = date(as_of.year, as_of.month, 1)
+    prev_y, prev_m = add_months(as_of.year, as_of.month, -1)
+    prev_lo = date(prev_y, prev_m, 1)
+    prev_hi = date(prev_y, prev_m, min(as_of.day, calendar.monthrange(prev_y, prev_m)[1]))
+    jan1 = date(as_of.year, 1, 1)
+    year_lo = max(jan1, CAR_DATA_START)
+
+    month_kwh = through(month_lo, as_of)
+    year_kwh = through(year_lo, as_of)
+    return {
+        "month_lo": month_lo,
+        "month_hi": as_of,
+        "month_kwh": month_kwh,
+        "month_cost": round(month_kwh * ENERGY_RATE, 2),
+        "prev_lo": prev_lo,
+        "prev_hi": prev_hi,
+        "prev_kwh": through(prev_lo, prev_hi),
+        "year_lo": year_lo,
+        "year_hi": as_of,
+        "year_kwh": year_kwh,
+        "year_cost": round(year_kwh * ENERGY_RATE, 2),
+        "year_partial": year_lo != jan1,
+    }
+
+
 def range_label(lo: date, hi: date) -> str:
     """Inclusive range lo..hi as "Nov 3–9, 2025" or "Oct 20–Nov 23, 2025"."""
     if lo == hi:

@@ -260,6 +260,51 @@ class CarStatsTest(unittest.TestCase):
                          {d: 25.0, d + timedelta(days=1): -5.0})
 
 
+class CarPeriodStatsTest(unittest.TestCase):
+    @staticmethod
+    def daily(lo, hi, kwh):
+        return {lo + timedelta(days=i): kwh for i in range((hi - lo).days + 1)}
+
+    def test_mid_month_compares_same_days_of_previous_month(self):
+        car = self.daily(date(2026, 11, 1), date(2026, 12, 31), 10.0)
+        s = dr.car_period_stats(car, date(2026, 12, 20))
+        self.assertEqual((s["month_lo"], s["month_hi"]), (date(2026, 12, 1), date(2026, 12, 20)))
+        self.assertAlmostEqual(s["month_kwh"], 200.0)
+        self.assertEqual(s["month_cost"], round(200.0 * dr.ENERGY_RATE, 2))
+        self.assertEqual((s["prev_lo"], s["prev_hi"]), (date(2026, 11, 1), date(2026, 11, 20)))
+        self.assertAlmostEqual(s["prev_kwh"], 200.0)
+        self.assertEqual(s["year_hi"], date(2026, 12, 20))
+
+    def test_previous_month_shorter_than_as_of_day(self):
+        s = dr.car_period_stats({}, date(2027, 3, 31))
+        self.assertEqual((s["prev_lo"], s["prev_hi"]), (date(2027, 2, 1), date(2027, 2, 28)))
+
+    def test_january_rollover(self):
+        car = self.daily(date(2026, 12, 1), date(2027, 1, 31), 10.0)
+        s = dr.car_period_stats(car, date(2027, 1, 10))
+        self.assertEqual((s["prev_lo"], s["prev_hi"]), (date(2026, 12, 1), date(2026, 12, 10)))
+        self.assertEqual(s["year_lo"], date(2027, 1, 1))
+        self.assertFalse(s["year_partial"])
+        self.assertAlmostEqual(s["year_kwh"], 100.0)
+        self.assertEqual(s["year_cost"], round(100.0 * dr.ENERGY_RATE, 2))
+
+    def test_2026_year_is_partial_from_data_start(self):
+        car = {date(2026, 1, 2): 7.0, date(2026, 1, 3): 3.0}
+        s = dr.car_period_stats(car, date(2026, 12, 20))
+        self.assertEqual(s["year_lo"], date(2026, 1, 3))
+        self.assertTrue(s["year_partial"])
+        self.assertAlmostEqual(s["year_kwh"], 3.0)
+
+    def test_no_charging_gives_zeros(self):
+        s = dr.car_period_stats({}, date(2026, 12, 20))
+        for key in ("month_kwh", "month_cost", "prev_kwh", "year_kwh", "year_cost"):
+            self.assertEqual(s[key], 0.0, key)
+
+    def test_negative_sum_is_floored_at_zero(self):
+        s = dr.car_period_stats({date(2026, 12, 5): -2.0, date(2026, 12, 6): 0.5}, date(2026, 12, 20))
+        self.assertEqual(s["month_kwh"], 0.0)
+
+
 class BaselineHelpersTest(unittest.TestCase):
     def test_data_days_skips_zero_filled_and_missing_days(self):
         panel = {date(2026, 1, 1): 0.0, date(2026, 1, 2): 20.0, date(2026, 1, 4): 30.0}
