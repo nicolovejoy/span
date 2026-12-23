@@ -69,6 +69,7 @@ const bath: EventItem = { kind: "bath", fromMs: T0 + 10 * 60_000, toMs: T0 + 40 
 const charge: EventItem = { kind: "charge", fromMs: T0 + 6 * 3600_000, toMs: T0 + 9 * 3600_000, kwh: 31.4, costDollars: 3.64, meanW: 8000, maxW: 9600 };
 
 const dryer: EventItem = { kind: "dryer", fromMs: T0 + 10 * 3600_000, toMs: T0 + 10 * 3600_000 + 45 * 60_000, kwh: 3.1, costDollars: 0.38, meanW: 4200, maxW: 5650 };
+const wash: EventItem = { kind: "wash", fromMs: T0 + 8 * 3600_000, toMs: T0 + 8 * 3600_000 + 55 * 60_000, kwh: 0.45, costDollars: 0.06, meanW: 900, maxW: 900 };
 
 describe("bathsWithin", () => {
   it("returns baths overlapping the run and ignores charges", () => {
@@ -102,6 +103,12 @@ describe("buildListRows", () => {
     const { rows } = buildListRows({ ...payload, events: [bath, charge, dryer] }, cost);
     expect(rows.at(-1)).toMatchObject({ kind: "dryer", kwh: 3.1, costDollars: 0.38, detail: "5.7 kW peak" });
     expect(MODE_LABEL.dryer).toBe("Dryer");
+  });
+
+  it("lists a heated wash like a dryer run, under its own label", () => {
+    const { rows } = buildListRows({ ...payload, events: [wash] }, cost);
+    expect(rows.at(-1)).toMatchObject({ kind: "wash", kwh: 0.45, costDollars: 0.06, detail: "0.9 kW peak" });
+    expect(MODE_LABEL.wash).toBe("Heated wash");
   });
 
   it("uses stored cost for events, computed cost for mode runs", () => {

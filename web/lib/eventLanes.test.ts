@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { affineXOf, labelFits, layoutBlocks, resolveAnchors, type XOf } from "./eventLanes";
+import { EVENT_COLOR, affineXOf, labelFits, layoutBlocks, resolveAnchors, type XOf } from "./eventLanes";
 
 // Linear mapper: 0..1000 ms → 0..1000 px, null outside the loaded range.
 const xOf: XOf = (ms) => (ms < 0 || ms > 1000 ? null : ms);
@@ -24,6 +24,13 @@ describe("layoutBlocks", () => {
   it("drops an item whose edges the mapper cannot place", () => {
     const [b] = layoutBlocks([{ fromMs: 200, toMs: 300 }], vis, () => null);
     expect(b).toBeUndefined();
+  });
+});
+
+describe("EVENT_COLOR", () => {
+  it("gives a heated wash its own colour", () => {
+    expect(EVENT_COLOR.wash).toBe("#84cc16");
+    expect(new Set(Object.values(EVENT_COLOR)).size).toBe(4);
   });
 });
 

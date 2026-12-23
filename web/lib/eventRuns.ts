@@ -4,7 +4,7 @@
 // list rows and tooltips with it.
 
 export type Mode = "heat" | "cool" | "hot_water" | "ambiguous";
-export type EventKind = "bath" | "charge" | "dryer";
+export type EventKind = "bath" | "charge" | "dryer" | "wash";
 
 const MODES: readonly Mode[] = ["heat", "cool", "hot_water", "ambiguous"];
 const isMode = (m: string): m is Mode => (MODES as readonly string[]).includes(m);
@@ -73,6 +73,7 @@ export const MODE_LABEL: Record<Mode | EventKind, string> = {
   bath: "Bath",
   charge: "EV charge",
   dryer: "Dryer",
+  wash: "Heated wash",
 };
 
 export function groupModeRuns(intervals: ModeInterval[]): ModeRun[] {

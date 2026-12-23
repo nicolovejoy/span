@@ -32,7 +32,7 @@ export const EXPLORER_COPY = {
   nothingSelected: "Nothing selected",
   nothingSelectedHint: "Tick a category or pick a preset.",
   events: "Events",
-  eventsTitle: "Heat-pump mode strip + bath/EV/dryer events under the chart",
+  eventsTitle: "Heat-pump mode strip + bath/EV/dryer/heated-wash events under the chart",
   drillShow: (cat: string) => `Show ${cat} circuits`,
   drillHide: (cat: string) => `Hide ${cat} circuits`,
   partKwh: (on: number, total: number) => `${on.toFixed(1)} of ${total.toFixed(1)}`,

@@ -27,6 +27,9 @@ describe("explorer copy", () => {
     expect(EXPLORER_COPY.partKwh(100.84, 119)).toBe("100.8 of 119.0");
     expect(EXPLORER_COPY.legendPartial("HVAC")).toBe("HVAC (part)");
   });
+  it("names heated washes in the events title", () => {
+    expect(EXPLORER_COPY.eventsTitle).toContain("heated-wash");
+  });
   it("periodText reads the snap metadata off the first row", () => {
     const fromMs = Date.parse("2026-11-01T00:00:00-07:00");
     expect(periodText([{ category: "HVAC", kwh: 1, periodFromMs: fromMs, periodGrain: "month", periodComplete: false }]))

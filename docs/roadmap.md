@@ -93,8 +93,8 @@ grid 964 W = named circuits 681 W + feedthrough 266 W.
   CLAUDE.md and issue #17 for why. Settles ~11% share live, not the 28% snapshot above.
 - **#12** — per-circuit drill-down. Cheap now that rollups exist; same query with
   `group(["name"])`.
-- **#17 part 2** — dryer detection off the feedthrough series (6.6 kW peaks against a
-  266 W baseline — unmistakable), then washer using a confirmed dryer cycle as prior.
+- **~~#17 part 2~~ — DONE 2026-12-23.** Dryer runs (`dryer_event`) and heated washes
+  (`wash_event`) off the feedthrough series. Cold washes are not detectable.
 
 ---
 

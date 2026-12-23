@@ -4,6 +4,21 @@ Settled narrative moved out of `CLAUDE.md`: how things came to be, incident time
 
 ## Build log
 
+### Heated-wash events (2026-12-23)
+
+Heated washes are stored as `wash_event` and shown on the explorer's events lane. Measured first,
+by a read-only replay over 2026-01-04 to 2026-12-23:
+
+1. `find_heated_washes()` gave 48 detections. All are wash-shaped: 15 to 40 min, median 876 to
+   1,175 W, starting 07:00 to 18:59 Pacific. Nothing else on the sub-panel is mistaken for a wash.
+2. One wash is commonly two 15-min heat phases about 25 min apart (14 pairs or triples). The 48
+   detections are about 34 washes, so phases 45 min or less apart are joined into one event.
+3. 19 in-band stretches last only 10 min, under the 15-min floor. Some are whole heated washes that
+   are missed.
+4. Only heated washes are detectable at all. A cold wash is jitter on the feed.
+
+Thresholds were left as they are because the bath detector depends on them.
+
 ### Charger ground truth: `wall_connector` against `charge_event` (2026-12-23)
 
 Closed the Next Steps item "reconcile `wall_connector` against `charge_event`". Window:
