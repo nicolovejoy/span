@@ -729,6 +729,8 @@ class WeeklyContext:
     yoy: dict = field(default_factory=dict)
     # The car (CHARGE_CIRCUIT) on its own line: car_stats(). Empty = no car line.
     car: dict = field(default_factory=dict)
+    # The car's month and year to date: car_period_stats(). Empty = no month/year line.
+    car_periods: dict = field(default_factory=dict)
     # kWh of each dryer_event started in the target week. Empty = no dryer line.
     dryer_kwh: list[float] = field(default_factory=list)
 
@@ -920,7 +922,8 @@ def build_weekly_context(query_api, week_start: date) -> WeeklyContext:
         week_by_day=week_by_day, trend=trend, month_trend=month_trend,
         hvac_modes=hvac_modes, hvac_modes_prev=hvac_modes_prev,
         long_weeks=long_weeks, yoy=yoy, temp_f=temp_f, temp_f_prev=temp_f_prev,
-        car=car_stats(car_daily, week_start), dryer_kwh=dryer_kwh,
+        car=car_stats(car_daily, week_start), car_periods=car_period_stats(car_daily, week_end),
+        dryer_kwh=dryer_kwh,
     )
 
 
@@ -1259,6 +1262,24 @@ def render_car_line(ctx: WeeklyContext) -> str:
             f'&middot; 12-wk avg {c["avg12_kwh"]:.1f} kWh.</p>')
 
 
+def render_car_period_line(ctx: WeeklyContext) -> str:
+    """The car's month and year to date, under the weekly car line. Stands alone:
+    it shows on a week with no charging, when render_car_line is hidden. Hidden
+    without data or when the year's kWh rounds to 0.0."""
+    p = ctx.car_periods
+    if not p or round(p["year_kwh"], 1) == 0:
+        return ""
+    month = range_label(p["month_lo"], p["month_hi"]).rsplit(",", 1)[0]
+    prev = range_label(p["prev_lo"], p["prev_hi"]).rsplit(",", 1)[0]
+    year = f'{p["year_lo"].year}'
+    if p["year_partial"]:
+        year += f' since {p["year_lo"].strftime("%b %-d")}'
+    return (f'\n<p style="font-size:13px;color:#444;">Car so far this month ({month}): '
+            f'<strong>{p["month_kwh"]:.1f} kWh</strong> (${p["month_cost"]:.2f}); '
+            f'{prev}: {p["prev_kwh"]:.1f} kWh. '
+            f'{year}: <strong>{p["year_kwh"]:,.0f} kWh</strong> (${p["year_cost"]:,.2f}).</p>')
+
+
 def render_headline(ctx: WeeklyContext) -> str:
     h = ctx.headline
     week_delta = _delta_arrow_pct(h["delta_vs_last_week_pct"], " vs last week")
@@ -1270,7 +1291,7 @@ def render_headline(ctx: WeeklyContext) -> str:
     return f'''<h2>Weekly Energy Report &mdash; {ctx.date_str}</h2>
 <p style="font-size:15px;">
 <strong>House: {h["kwh"]:.1f} kWh</strong> (${h["cost"]:.2f}){week_delta}{avg_delta}{long_delta}.{mover}
-</p>{render_yoy_line(ctx)}{render_car_line(ctx)}'''
+</p>{render_yoy_line(ctx)}{render_car_line(ctx)}{render_car_period_line(ctx)}'''
 
 
 def _delta_arrow_pct(pct: float | None, suffix: str) -> str:

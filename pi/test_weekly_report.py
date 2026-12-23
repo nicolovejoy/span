@@ -266,13 +266,14 @@ class CarPeriodStatsTest(unittest.TestCase):
         return {lo + timedelta(days=i): kwh for i in range((hi - lo).days + 1)}
 
     def test_mid_month_compares_same_days_of_previous_month(self):
-        car = self.daily(date(2026, 11, 1), date(2026, 12, 31), 10.0)
+        car = self.daily(date(2026, 11, 1), date(2026, 11, 30), 5.0)
+        car.update(self.daily(date(2026, 12, 1), date(2026, 12, 31), 10.0))
         s = dr.car_period_stats(car, date(2026, 12, 20))
         self.assertEqual((s["month_lo"], s["month_hi"]), (date(2026, 12, 1), date(2026, 12, 20)))
         self.assertAlmostEqual(s["month_kwh"], 200.0)
         self.assertEqual(s["month_cost"], round(200.0 * dr.ENERGY_RATE, 2))
         self.assertEqual((s["prev_lo"], s["prev_hi"]), (date(2026, 11, 1), date(2026, 11, 20)))
-        self.assertAlmostEqual(s["prev_kwh"], 200.0)
+        self.assertAlmostEqual(s["prev_kwh"], 100.0)
         self.assertEqual(s["year_hi"], date(2026, 12, 20))
 
     def test_previous_month_shorter_than_as_of_day(self):
@@ -473,6 +474,8 @@ class BuildWeeklyContextTest(unittest.TestCase):
                                ctx.headline["kwh"], places=6)
         self.assertAlmostEqual(wk["Car"], ctx.car["kwh"], places=6)
         self.assertAlmostEqual(ctx.car["kwh"], 54.0)
+        self.assertEqual(ctx.car_periods["month_hi"], date(2026, 11, 22))
+        self.assertAlmostEqual(ctx.car_periods["month_kwh"], 162.0)   # 9 Mon/Wed/Fri in Nov 1-22
         car_row = next(r for r in ctx.usage_rows if r["category"] == "Car")
         self.assertAlmostEqual(car_row["kwh"], ctx.car["kwh"], places=6)
 
@@ -578,6 +581,13 @@ class BuildWeeklyContextTest(unittest.TestCase):
 CAR = {"kwh": 54.6, "cost": 6.78, "last_week_kwh": 41.6, "delta_kwh": 13.0, "delta_pct": 31.25,
        "avg12_kwh": 42.1}
 
+CAR_PERIODS = {
+    "month_lo": date(2026, 12, 1), "month_hi": date(2026, 12, 20), "month_kwh": 242.3, "month_cost": 30.07,
+    "prev_lo": date(2026, 11, 1), "prev_hi": date(2026, 11, 20), "prev_kwh": 187.0,
+    "year_lo": date(2026, 1, 3), "year_hi": date(2026, 12, 20), "year_kwh": 3410.2, "year_cost": 423.18,
+    "year_partial": True,
+}
+
 
 class RenderTest(unittest.TestCase):
     def make_ctx(self, **overrides):
@@ -663,6 +673,40 @@ class RenderTest(unittest.TestCase):
 
     def test_car_line_absent_without_car_data(self):
         self.assertEqual(dr.render_car_line(self.make_ctx()), "")
+
+    def test_car_period_line_exact_text(self):
+        month = dr.range_label(date(2026, 12, 1), date(2026, 12, 20)).rsplit(",", 1)[0]
+        prev = dr.range_label(date(2026, 11, 1), date(2026, 11, 20)).rsplit(",", 1)[0]
+        self.assertEqual(
+            dr.render_car_period_line(self.make_ctx(car_periods=CAR_PERIODS)),
+            f'\n<p style="font-size:13px;color:#444;">Car so far this month ({month}): '
+            f'<strong>242.3 kWh</strong> ($30.07); {prev}: 187.0 kWh. '
+            '2026 since Jan 3: <strong>3,410 kWh</strong> ($423.18).</p>')
+
+    def test_car_period_line_full_year_has_no_since(self):
+        periods = {**CAR_PERIODS, "year_lo": date(2027, 1, 1), "year_hi": date(2027, 12, 20),
+                   "year_partial": False}
+        line = dr.render_car_period_line(self.make_ctx(car_periods=periods))
+        self.assertIn("2027: <strong>", line)
+        self.assertNotIn("since", line)
+
+    def test_car_period_line_hidden_without_data_or_a_zero_year(self):
+        self.assertEqual(dr.render_car_period_line(self.make_ctx()), "")
+        periods = {**CAR_PERIODS, "year_kwh": 0.04}
+        self.assertEqual(dr.render_car_period_line(self.make_ctx(car_periods=periods)), "")
+
+    def test_car_period_line_follows_the_weekly_car_line(self):
+        html = dr.render_headline(self.make_ctx(car=CAR, car_periods=CAR_PERIODS))
+        self.assertLess(html.index("Car (EV charging"), html.index("Car so far this month"))
+
+    def test_car_period_line_shown_on_a_zero_charging_week_in_html_and_text(self):
+        from email_kit import html_to_text
+        car = {"kwh": 0.0, "cost": 0.0, "last_week_kwh": 41.6, "delta_kwh": -41.6, "delta_pct": -100.0,
+               "avg12_kwh": 42.1}
+        html = dr.build_weekly_html(self.make_ctx(car=car, car_periods=CAR_PERIODS))
+        self.assertNotIn("Car (EV charging, not in", html)
+        self.assertIn("Car so far this month", html)
+        self.assertIn("Car so far this month", html_to_text(html))
 
     def test_dryer_line_counts_loads_but_keeps_the_energy_of_short_bursts(self):
         ctx = self.make_ctx(dryer_kwh=[2.5, 0.4, 3.1])
