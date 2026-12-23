@@ -173,5 +173,49 @@ class HeatedWashTest(unittest.TestCase):
         self.assertEqual(laundry.find_heated_washes([]), [])
 
 
+IDLE12 = [150] * 12     # 60 min of idle, the settle margin
+
+
+def wash_events(*powers):
+    return laundry.find_wash_events(levels(*powers))
+
+
+class WashEventTest(unittest.TestCase):
+    def test_two_heat_phases_are_one_wash(self):
+        found = wash_events(*IDLE12, 1000, 1000, 1000, *[150] * 5, 1100, 1100, 1100, *IDLE12)
+        self.assertEqual(found, [{
+            "start": T0 + timedelta(minutes=60), "end": T0 + timedelta(minutes=115),
+            "duration_min": 55.0, "mean_power_w": 900.0, "max_power_w": 950.0,
+            "energy_kwh": 0.45, "heat_phases": 2,
+        }])
+
+    def test_a_45_min_gap_joins_and_a_50_min_gap_does_not(self):
+        phase = [1000] * 3
+        self.assertEqual(len(wash_events(*IDLE12, *phase, *[150] * 9, *phase, *IDLE12)), 1)
+        self.assertEqual(len(wash_events(*IDLE12, *phase, *[150] * 10, *phase, *IDLE12)), 2)
+
+    def test_single_phase(self):
+        (e,) = wash_events(*IDLE12, 950, 950, 950, *IDLE12)
+        self.assertEqual((e["heat_phases"], e["duration_min"], e["energy_kwh"]), (1, 15.0, 0.2))
+
+    def test_not_returned_until_60_min_of_levels_follow_it(self):
+        self.assertEqual(wash_events(*IDLE12, 1000, 1000, 1000, *[150] * 11), [])
+        self.assertEqual(len(wash_events(*IDLE12, 1000, 1000, 1000, *[150] * 12)), 1)
+
+    def test_not_returned_without_60_min_of_levels_before_it(self):
+        self.assertEqual(wash_events(*[150] * 11, 1000, 1000, 1000, *IDLE12), [])
+
+    def test_idle_is_the_lower_side(self):
+        (e,) = wash_events(*IDLE12, 1000, 1000, 1000, *[400] * 12)
+        self.assertEqual(e["mean_power_w"], 850.0)
+
+    def test_no_idle_bucket_on_either_side_means_idle_zero(self):
+        (e,) = wash_events(*[5000] * 12, 1000, 1000, 1000, *[5000] * 12)
+        self.assertEqual((e["mean_power_w"], e["energy_kwh"]), (1000.0, 0.25))
+
+    def test_no_data(self):
+        self.assertEqual(laundry.find_wash_events([]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

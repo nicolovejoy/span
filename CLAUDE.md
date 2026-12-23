@@ -67,7 +67,10 @@ Web tests: `cd web && npm test` (vitest; chart/React wiring is manual-verify).
   SPAN's circuit label.
 - **`laundry_detector.py` + pure `laundry.py`:** dryer runs from the sub-panel feed into
   `dryer_event` (same loop and backfill pattern). Runs under 1 kWh are top-ups: stored and shown,
-  not counted as loads in the weekly email. `laundry.py` also recognises a heated wash.
+  not counted as loads in the weekly email. Heated washes go to
+  `wash_event`: heat phases 45 min or less apart are one wash (`find_wash_events`), and the energy
+  is the heating above idle only. A cold wash is invisible, and a heated one whose phases stay
+  under 15 min is missed.
 - **`wall_connector_poller.py`:** the charger's own cumulative kWh (192.168.7.124, every 60 s) into
   `wall_connector`. Its absolute value is unverified, so compare windows by differencing. Not in
   `/api/health`. Reconciled 2026-12-23: `charge_event` misses no charging, and SPAN reads about
@@ -161,8 +164,6 @@ auto-deployed from GitHub pushes. Deploy and auth setup: `docs/web-deploy.md`.
 
 Start at `docs/roadmap.md`. Near-term:
 
-- **Washer runs as their own event** (#17 part 2; dryer shipped 2026-12-21). Only heated washes
-  show as a rise on the sub-panel (48 in 2026, against 105 dryer loads); a cold wash is jitter only.
 - **Set `HVAC_COOL_ALERT=0` in spring 2027**, or it emails every warm day.
 - **Shower predicates** in `attribution.py`; **#3** cold-weather aux suppression; a **recirc-pump
   analysis** (runs land in `recirc` from 2026-11-13, pushed by home-assistant; nothing reads it

@@ -1,6 +1,6 @@
 import { InfluxDB } from "@influxdata/influxdb-client";
 import { withRetryOnce } from "./influxRetry";
-import type { EventItem, ModeInterval } from "./eventRuns";
+import type { EventItem, EventKind, ModeInterval } from "./eventRuns";
 import type { IntervalKey } from "./interval";
 import { unmonitoredSeries, type GridPoint } from "./unmonitoredSeries";
 import { fluxEvery } from "./interval";
@@ -619,8 +619,15 @@ from(bucket: "${BUCKET}")
   return out;
 }
 
+const EVENT_KIND: Record<string, EventKind> = {
+  bath_event: "bath",
+  charge_event: "charge",
+  dryer_event: "dryer",
+  wash_event: "wash",
+};
+
 /**
- * bath_event, charge_event and dryer_event overlapping [fromMs, toMs). Point time is the
+ * bath_event, charge_event, dryer_event and wash_event overlapping [fromMs, toMs). Point time is the
  * event start; duration_min gives the end. The range starts 24h early so an
  * event that began before the window but runs into it is included.
  */
@@ -628,7 +635,7 @@ export async function queryEvents(fromMs: number, toMs: number): Promise<EventIt
   const flux = `
 from(bucket: "${BUCKET}")
   |> range(start: ${fluxDate(fromMs - 24 * 3600_000)}, stop: ${fluxDate(toMs)})
-  |> filter(fn: (r) => r._measurement == "bath_event" or r._measurement == "charge_event" or r._measurement == "dryer_event")
+  |> filter(fn: (r) => r._measurement == "bath_event" or r._measurement == "charge_event" or r._measurement == "dryer_event" or r._measurement == "wash_event")
   |> pivot(rowKey: ["_time", "_measurement"], columnKey: ["_field"], valueColumn: "_value")
   |> sort(columns: ["_time"])
 `;
@@ -637,9 +644,10 @@ from(bucket: "${BUCKET}")
     const startMs = Date.parse(String(o._time));
     const endMs = startMs + (Number(o.duration_min) || 0) * 60_000;
     if (endMs <= fromMs) continue;
-    const bath = o._measurement === "bath_event";
+    const kind = EVENT_KIND[String(o._measurement)];
+    const bath = kind === "bath";
     out.push({
-      kind: bath ? "bath" : o._measurement === "dryer_event" ? "dryer" : "charge",
+      kind,
       fromMs: startMs,
       toMs: endMs,
       kwh: Number(o.energy_kwh) || 0,

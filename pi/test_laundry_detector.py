@@ -1,20 +1,24 @@
 """Tests for laundry_detector: what is queried, written, and skipped."""
 
+import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 from types import SimpleNamespace
 from unittest import mock
 
 import laundry
 import laundry_detector as ld
+from rates import cost_for_kwh
 
 HERE = Path(__file__).parent
 STEP = timedelta(seconds=30)
 
 
 class FakeInflux:
-    """Serves sub-panel samples by time range and remembers written events."""
+    """Serves sub-panel samples (or their 5-min medians) by time range, and
+    remembers written events by (measurement, time)."""
 
     def __init__(self, now, segments):
         self.now, self.events, self.queries = now, {}, []
@@ -36,27 +40,41 @@ class FakeInflux:
         pass
 
     def _time(self, text):
+        truncated = re.fullmatch(r"date\.truncate\(t: (.+), unit: 5m\)", text)
+        if truncated:
+            return self._bucket(self._time(truncated[1]))
         if text == "now()":
             return self.now
         if text.startswith("-"):
             return self.now - timedelta(minutes=int(text[1:-1]))
         return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
+    @staticmethod
+    def _bucket(t):
+        return datetime.fromtimestamp(t.timestamp() // 300 * 300, timezone.utc)
+
     def query(self, flux, org=None):
         self.queries.append(flux)
-        lo, hi = (self._time(p.split(": ")[1]) for p in
-                  flux.split("range(")[1].split(")\n")[0].split(", "))
-        if '"dryer_event"' in flux:
-            n = sum(lo <= t < hi for t in self.events)
+        lo, hi = map(self._time, re.search(r"range\(start: (.+), stop: (.+)\)\n", flux).groups())
+        stored = re.search(r'_measurement == "(\w+_event)"', flux)
+        if stored:
+            n = sum(name == stored[1] and lo <= t < hi for name, t in self.events)
             rows = [(None, n)] if n else []
+        elif "aggregateWindow" in flux:
+            buckets = {}
+            for t, p in self.samples:
+                if lo <= t < hi:    # Flux clips the first bucket to the range
+                    buckets.setdefault(max(lo, self._bucket(t)), []).append(abs(p))
+            rows = [(t, median(ps)) for t, ps in buckets.items()]
         else:
             rows = [(t, p) for t, p in self.samples if lo <= t < hi]
         return [SimpleNamespace(records=[
             SimpleNamespace(get_time=lambda t=t: t, get_value=lambda v=v: v) for t, v in rows])]
 
     def write(self, bucket, org, record):
-        assert record._time not in self.events, "event written twice"
-        self.events[record._time] = record
+        key = (record._name, record._time)
+        assert key not in self.events, "event written twice"
+        self.events[key] = record
 
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -69,7 +87,7 @@ class NormalRunTest(unittest.TestCase):
         ld.normal_run(db)
         ld.normal_run(db)
         self.assertEqual(len(db.events), 1)
-        start, point = next(iter(db.events.items()))
+        (_, start), point = next(iter(db.events.items()))
         self.assertEqual(start, NOW - timedelta(minutes=48))
         self.assertEqual(point._name, "dryer_event")
         self.assertEqual(point._tags, {})
@@ -101,6 +119,97 @@ class NormalRunTest(unittest.TestCase):
         ld.normal_run(db)
         self.assertIn('"panel"', db.queries[0])
         self.assertIn('"feedthrough_power_w"', db.queries[0])
+
+
+# On a 5-minute boundary, so the phases fill whole buckets.
+WASH_NOW = datetime(2026, 12, 21, 22, 0, tzinfo=timezone.utc)
+WASH = [(90, 150), (15, 1000), (25, 150), (15, 1100), (90, 150)]
+WASH_START = WASH_NOW - timedelta(minutes=145)
+
+
+class WashTest(unittest.TestCase):
+    def test_a_finished_wash_is_written_once(self):
+        db = FakeInflux(WASH_NOW, WASH)
+        ld.normal_run(db)
+        ld.normal_run(db)
+        self.assertEqual(list(db.events), [("wash_event", WASH_START)])
+        (point,) = db.events.values()
+        self.assertEqual(point._tags, {})
+        self.assertEqual(point._fields, {
+            "duration_min": 55.0, "mean_power_w": 900.0, "max_power_w": 950.0,
+            "energy_kwh": 0.45, "cost_dollars": round(cost_for_kwh(0.45, WASH_START), 2),
+            "heat_phases": 2,
+        })
+
+    def test_a_wash_whose_last_phase_ended_30_min_ago_is_not_written(self):
+        db = FakeInflux(WASH_NOW, [(90, 150), (15, 1000), (30, 150)])
+        ld.normal_run(db)
+        self.assertEqual(db.events, {})
+
+    def test_a_wash_is_written_when_no_dryer_ran(self):
+        db = FakeInflux(WASH_NOW, WASH)
+        ld.normal_run(db)
+        self.assertEqual([name for name, _ in db.events], ["wash_event"])
+
+    def test_dryer_and_wash_with_the_same_start_are_both_written(self):
+        db = FakeInflux(WASH_NOW, WASH)
+        db.events[("dryer_event", WASH_START)] = None
+        ld.normal_run(db)
+        self.assertIn(("wash_event", WASH_START), db.events)
+
+    def test_a_dryer_run_after_a_wash_is_written_too(self):
+        db = FakeInflux(WASH_NOW, WASH + LOAD + [(30, 150)])
+        ld.normal_run(db)
+        self.assertEqual(sorted(name for name, _ in db.events), ["dryer_event", "wash_event"])
+
+    def test_only_whole_buckets_are_read(self):
+        # A partial bucket could hide a phase and change a wash's start.
+        now = WASH_NOW + timedelta(minutes=2, seconds=30)
+        db = FakeInflux(now, [(ld.LOOKBACK_MINUTES + 30, 150)])
+        levels = ld.query_sub_panel_levels(db, f"-{ld.LOOKBACK_MINUTES}m")
+        self.assertEqual(levels[0]["start"], WASH_NOW - timedelta(minutes=ld.LOOKBACK_MINUTES))
+        self.assertEqual(levels[-1]["start"], WASH_NOW - timedelta(minutes=5))
+
+    def test_negative_feedthrough_is_read_as_a_load(self):
+        db = FakeInflux(WASH_NOW, [(m, -p) for m, p in WASH])
+        ld.normal_run(db)
+        self.assertEqual(len(db.events), 1)
+
+    def test_a_wash_sliding_out_of_the_lookback_is_not_rewritten(self):
+        db = FakeInflux(WASH_NOW, WASH + [(ld.LOOKBACK_MINUTES + 30, 150)])
+        for back in range(ld.LOOKBACK_MINUTES + 60, -1, -5):
+            db.now = WASH_NOW - timedelta(minutes=back)
+            ld.normal_run(db)
+        self.assertEqual(len(db.events), 1)
+
+
+class WashBackfillTest(unittest.TestCase):
+    def setUp(self):
+        # The wash lies across the edge between the two 7-day chunks.
+        after = ld.BACKFILL_CHUNK_DAYS * 1440 - 35
+        self.db = FakeInflux(WASH_NOW, [(1440, 150)] + WASH[1:4] + [(after, 150)])
+        clock = mock.patch.object(ld, "datetime", wraps=datetime)
+        clock.start().now.return_value = WASH_NOW
+        self.addCleanup(clock.stop)
+
+    def run_backtest(self, write):
+        with mock.patch("builtins.print") as printed:
+            ld.backtest(self.db, days=2 * ld.BACKFILL_CHUNK_DAYS, write=write)
+        return "\n".join(str(c.args[0]) for c in printed.call_args_list)
+
+    def test_backfill_writes_a_wash_on_a_chunk_boundary_once(self):
+        out = self.run_backtest(write=True)
+        self.assertEqual([name for name, _ in self.db.events], ["wash_event"])
+        self.assertIn("  wash ", out)
+        self.assertIn("Total runs detected: 0", out)
+        self.assertIn("Total washes detected: 1", out)
+        self.assertIn("Washes written: 1", out)
+        self.assertIn("Washes written: 0", self.run_backtest(write=True))
+
+    def test_backtest_writes_nothing(self):
+        out = self.run_backtest(write=False)
+        self.assertEqual(self.db.events, {})
+        self.assertNotIn("Washes written", out)
 
 
 class BacktestTest(unittest.TestCase):

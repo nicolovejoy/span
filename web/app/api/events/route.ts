@@ -4,7 +4,7 @@ import { cachedQueryEvents } from "@/lib/queryCache";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Mode runs + bath/charge events for a window. Response is the EventsPayload
+/** Mode runs + bath/charge/dryer/wash events for a window. Response is the EventsPayload
  *  at the top level: { modes, events, modesTruncated }. */
 export async function GET(request: Request) {
   const url = new URL(request.url);
