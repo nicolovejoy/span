@@ -80,7 +80,9 @@ Web tests: `cd web && npm test` (vitest; chart/React wiring is manual-verify).
   `influxdb`). Detail: `pi/influx_tasks/README.md`.
 - **`daily_report.py`** (7am, via Resend, rendered by `email_kit.py`): Monday weekly briefing, daily
   anomaly check, daily data-gap alert, and an opt-in heat-pump cooling alert (`HVAC_COOL_ALERT=1` in
-  `pi/.env`). Weekly briefing: house-only headline and deltas, car below zero on its own line;
+  `pi/.env`). Weekly briefing: house-only headline and deltas, car below zero on its own line,
+  then a car month and year line (`car_period_stats`; the first email of a month adds the
+  finished month's total);
   long-run column is an average week over the trailing 52; year-over-year is dormant until January
   2027. Preview: `pi/tools/render_sample_weekly.py OUT_DIR`.
 - **Anomaly alerts** (`report_baseline.py`): nothing fires unless |excess| × `ENERGY_RATE` ≥ $1.50.
@@ -172,7 +174,6 @@ Start at `docs/roadmap.md`. Near-term:
   and sketch: `docs/superpowers/notes/2026-09-04-vacation-and-dhw-ground-truth.md`.
 - **Dashboard access model:** decision pending; candidate is a signed-cookie unlock link in
   middleware. `/api/health` must stay exempt.
-- **EV monthly + annual cost rollup** in the daily report.
 - **Events layer follow-ups** (none blocking): mode-run `$` uses the flat rate while bath/charge
   rows use TOU; `queryEvents` looks back only 24 h for events overlapping the window start; lane
   hit-targets overlap at 7d+; no loading state; 44px first-paint shift. De-clutter pages: #25.
