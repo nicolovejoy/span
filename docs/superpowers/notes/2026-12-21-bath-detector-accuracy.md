@@ -241,3 +241,40 @@ false events for one run, so duplicates are possible but did not occur in the ye
    against a fake. It should reject 12-21 11:40 and still list 12-16 02:45, 12-19 11:50 and 13:35.
 2. Do not run `--backfill`: it only adds, and would restore the deleted 12-16 and 12-19 events.
 3. Deploy when no hot-water run is going or ended in the last hour.
+
+## 10. Cold-weather research (2026-12-21 and 12-22, plan step 5)
+
+Question: what separates a bath from space heating that the classifier labels `hot_water`?
+Data: the section 8 export plus 30-second heat-pump power for the year. Scripts and data are on the
+laptop in `~/.cache/span/cold-rule-2026-12-21/` (`feats.py`, `baths.py`, `final.py`), not in the repo.
+
+### Measured
+
+1. **Hot-water runs peak higher the colder it is.** Among the 201 runs that pass the bath rule
+   (section 5), evening runs peak (highest 5-min mean) at about 3,500 W at 60F and 4,600 W at 38F.
+   A straight line fitted to evening runs at 60F or below, low outliers dropped: 6609 - 53.2 x T.
+2. **A second group sits far below that line.** 11 runs are 1,056 to 1,970 W under it: 12-19 11:50,
+   12-06 03:10, 01-24 00:40, 12-12 20:20, 01-23 17:50, 02-20 01:10, 01-20 06:55, 12-16 02:45,
+   01-21 07:05, 12-19 13:35, 11-21 02:20. All are at 42F or colder. They include every run starting
+   00:00-06:00 and all three known false baths.
+3. **The gap.** The next runs are 715 W under (01-25 12:05), 585 W (10-26 13:20, already a washer
+   rejection), 430 W (02-20 12:20) and 410 W (12-20 17:50, the known bath). Everything else is within
+   350 W. Nothing lies between 715 and 1,056.
+4. **Power just before the run ends, from 30-second data,** gives the same two groups (hot-water
+   runs within about 400 W of its own line, the rest 1,000 to 3,000 W below). It puts 12-20 1,044 W
+   under, on the wrong side, unless the run is followed through its 18:35 pause to 19:00.
+5. **Joining runs across short low-power pauses** (1-2 intervals at 250-1,600 W) on the 5-minute
+   timeline joins 12-20 17:50 to its 18:40 surge (peak 5,047 W, on the line). It also joins 12-12 20:20
+   (heating) to the confirmed 12-12 21:15 bath, and the two 12-19 runs to each other.
+
+### Inferred
+
+- The low group is space heating. Supported by the known cases and the hours, not confirmed run by run.
+- The 18:35 pause on 12-20 is a defrost.
+
+### Not tested
+
+- Runs under the bath rule's size (showers). Below 36F the line rests on very few runs.
+- Whether a bath drawn from an already-warm tank can peak low.
+
+Design that follows from this: `docs/superpowers/specs/2026-12-22-bath-cold-rule-design.md`.
