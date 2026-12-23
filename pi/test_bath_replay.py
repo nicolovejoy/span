@@ -1,4 +1,5 @@
 """Tests for tools/bath_replay.py, on small synthetic data (never the export)."""
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -39,6 +40,11 @@ def timeline(*spans):
 def levels(n, wash=()):
     return [{"start": at(5 * i), "power": 900.0 if i in wash else 40.0}
             for i in range(n)]
+
+
+def temps(*readings):
+    """(minute from T0, temp_f) pairs."""
+    return [{"time": at(m), "temp_f": f} for m, f in readings]
 
 
 def found(start, minutes=30):
@@ -95,6 +101,36 @@ def test_stored_check_uses_the_same_range_as_the_real_one():
         assert mem.event_already_stored(None, ev) is expected, t
 
 
+def test_temperature_is_the_latest_at_or_before_and_within_3_hours():
+    mem = br.Memory([], [], temps((0, 40.0), (60, 38.0), (120, 36.0)))
+    mem.now = at(600)
+    assert mem.query_outdoor_temp(None, at(60)) == 38.0      # at the time itself
+    assert mem.query_outdoor_temp(None, at(119)) == 38.0
+    assert mem.query_outdoor_temp(None, at(300)) == 36.0     # exactly 3 h old
+    assert mem.query_outdoor_temp(None, at(301)) is None
+    assert mem.query_outdoor_temp(None, at(-1)) is None
+
+
+def test_temperature_from_the_future_is_hidden():
+    mem = br.Memory([], [], temps((60, 38.0)))
+    mem.now = at(59)
+    assert mem.query_outdoor_temp(None, at(90)) is None
+    mem.now = at(60)
+    assert mem.query_outdoor_temp(None, at(90)) == 38.0
+
+
+def test_load_takes_only_temp_f_from_the_weather_rows_in_time_order(tmp_path):
+    (tmp_path / "timeline.jsonl").write_text("")
+    rows = [["wx", "2026-01-04T09:00:00+00:00", "temp_f", 41.0],
+            ["wx", "2026-01-04T08:00:00+00:00", "cloud_cover", 100.0],
+            ["wx", "2026-01-04T08:00:00+00:00", "temp_f", 42.0]]
+    (tmp_path / "other.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    loaded = br.load(tmp_path)[3]
+    assert [(r["time"], r["temp_f"]) for r in loaded] == [
+        (br.parse("2026-01-04T08:00:00+00:00"), 42.0),
+        (br.parse("2026-01-04T09:00:00+00:00"), 41.0)]
+
+
 # --- the replay ---
 
 def test_replay_writes_a_whole_run_once_through_normal_run():
@@ -116,12 +152,29 @@ def test_replay_reports_a_washer_rejection_once():
     assert [e["start"] for e in out.rejected] == [at(30)]
 
 
+def test_replay_reports_a_heating_rejection_once():
+    # The run peaks at 3200 W, under the 3686 W floor at 38F.
+    out = br.replay(timeline((6, "idle"), (8, "hot_water"), (80, "idle")), levels(94),
+                    temps((0, 38.0)))
+    assert out.found == []
+    assert [e["start"] for e in out.heating] == [at(30)]
+    assert out.rejected == []
+
+
+def test_replay_without_temperatures_keeps_the_bath():
+    out = br.replay(timeline((6, "idle"), (8, "hot_water"), (80, "idle")), levels(94), [])
+    assert [e["start"] for e in out.found] == [at(30)]
+    assert out.heating == []
+
+
 def test_replay_restores_the_detector():
-    before = (bd.query_timeline, bd.query_sub_panel_levels, bd.event_already_stored,
-              bd.write_bath_event, bd.overlaps_heated_wash, bd.logger.level)
+    def detector():
+        return (bd.query_timeline, bd.query_sub_panel_levels, bd.event_already_stored,
+                bd.write_bath_event, bd.overlaps_heated_wash, bd.query_outdoor_temp,
+                bd.is_heating_run, bd.logger.level)
+    before = detector()
     br.replay(timeline((4, "idle")), [])
-    assert before == (bd.query_timeline, bd.query_sub_panel_levels, bd.event_already_stored,
-                      bd.write_bath_event, bd.overlaps_heated_wash, bd.logger.level)
+    assert before == detector()
 
 
 # --- comparison with the stored baths ---

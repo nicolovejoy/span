@@ -187,5 +187,36 @@ class OverlapsTest(unittest.TestCase):
         self.assertFalse(at.overlaps(self.EVENT, []))
 
 
+class ColdWeatherRuleTest(unittest.TestCase):
+    def test_floor_follows_the_line_and_is_flat_above_60f(self):
+        self.assertEqual(at.bath_peak_floor_w(38.0), 6600 - 53 * 38 - 900)     # 3686
+        self.assertEqual(at.bath_peak_floor_w(60.0), 2520)
+        self.assertEqual(at.bath_peak_floor_w(85.0), 2520)
+
+    def test_peak_on_the_floor_is_a_bath_and_one_watt_under_is_heating(self):
+        self.assertFalse(at.is_space_heating(3686.0, 38.0))
+        self.assertTrue(at.is_space_heating(3685.0, 38.0))
+
+    def test_no_temperature_is_never_heating(self):
+        self.assertFalse(at.is_space_heating(100.0, None))
+
+    def test_known_2026_runs_fall_on_the_right_side(self):
+        # (peak 5-min W, outdoor F) from the 2026 research data, consistent with
+        # section 10 of the notes
+        self.assertTrue(at.is_space_heating(3257.0, 38.5))    # 12-16 02:45
+        self.assertTrue(at.is_space_heating(2575.0, 38.8))    # 12-19 11:50
+        self.assertTrue(at.is_space_heating(3438.0, 39.4))    # 12-19 13:35
+        self.assertFalse(at.is_space_heating(4455.0, 32.8))   # 12-20 17:50
+        self.assertFalse(at.is_space_heating(4432.0, 41.2))   # 12-12 21:15
+        self.assertFalse(at.is_space_heating(3868.0, 38.0))   # 01-25 12:05, nearest kept
+
+    def test_bath_event_carries_the_peak_5min_mean_of_the_whole_run(self):
+        run = series(utc(2026, 1, 10, 3, 0), 6, "hot_water", hp_mean=3200.0)
+        run[2] = iv(run[2]["start"], "hot_water", hp_mean=4100.0)
+        events = at.bath_events(framed(run))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["hp_peak_5min_w"], 4100.0)
+
+
 if __name__ == "__main__":
     unittest.main()

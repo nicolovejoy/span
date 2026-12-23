@@ -24,6 +24,14 @@ BATH_MIN_KWH = 1.5
 # labels can change on the next pass. Settled is not final: the tail of heating
 # that ran over 2 h can still be relabelled hot_water about an hour after it ends.
 SETTLE_MINUTES = 20
+# Cold-weather rule: the peak 5-min heat-pump power expected of a hot-water run
+# falls as it gets warmer outside, and a run well under that line is space
+# heating. Fitted on 2026 evening runs; source:
+# docs/superpowers/notes/2026-12-21-bath-detector-accuracy.md section 10.
+HOT_WATER_PEAK_AT_0F_W = 6600.0
+HOT_WATER_PEAK_SLOPE_W_PER_F = 53.0
+HOT_WATER_PEAK_TEMP_CAP_F = 60.0   # the line is flat above this
+HEATING_MARGIN_W = 900.0
 
 
 def runs(intervals: list[dict], mode: str) -> list[list[dict]]:
@@ -52,6 +60,19 @@ def overlaps(event: dict, spans: list[dict]) -> bool:
     and half-open: touching ends do not overlap."""
     return any(s["start"] < event["end"] and event["start"] < s["end"]
                for s in spans)
+
+
+def bath_peak_floor_w(temp_f: float) -> float:
+    """Lowest peak 5-min heat-pump power a bath can have at `temp_f` outside."""
+    expected = (HOT_WATER_PEAK_AT_0F_W - HOT_WATER_PEAK_SLOPE_W_PER_F
+                * min(temp_f, HOT_WATER_PEAK_TEMP_CAP_F))
+    return expected - HEATING_MARGIN_W
+
+
+def is_space_heating(peak_w: float, temp_f: float | None) -> bool:
+    """Whether a run peaked too low for hot water. Without a temperature there
+    is nothing to judge by, so never."""
+    return temp_f is not None and peak_w < bath_peak_floor_w(temp_f)
 
 
 def _core(run: list[dict]) -> list[dict]:
@@ -103,6 +124,7 @@ def bath_events(intervals: list[dict]) -> list[dict]:
             "duration_min": float(duration_min),
             "hp_mean_power_w": round(hp_mean, 1),
             "hp_max_power_w": round(max(i["hp_max_w"] for i in run), 1),
+            "hp_peak_5min_w": round(max(i["hp_mean_w"] for i in run), 1),
             "aux_active": any(i["aux_mean_w"] > 50.0 for i in run),
             "aux_mean_power_w": round(aux_mean, 1),
             "aux_max_power_w": round(max(i["aux_max_w"] for i in run), 1),

@@ -34,6 +34,8 @@ BACKFILL_CHUNK_DAYS = 7
 # Sub-panel history read on each side of a candidate bath: enough to see a
 # WASH_MIN_MINUTES wash that only just overlaps it.
 WASH_MARGIN_MINUTES = 15
+# How old an outdoor temperature may be and still judge a run that starts then.
+TEMP_MAX_AGE_MINUTES = 180
 LOCAL_TZ = ZoneInfo("America/Los_Angeles")
 
 
@@ -97,6 +99,43 @@ def overlaps_heated_wash(query_api, event: dict) -> bool:
     return attribution.overlaps(event, laundry.find_heated_washes(levels))
 
 
+def query_outdoor_temp(query_api, at: datetime) -> float | None:
+    """The last outdoor temp_f in the TEMP_MAX_AGE_MINUTES up to and including
+    `at`, or None."""
+    lo = at - timedelta(minutes=TEMP_MAX_AGE_MINUTES)
+    hi = at + timedelta(seconds=1)   # Flux stop is exclusive
+    flux = f'''
+from(bucket: "{INFLUXDB_BUCKET}")
+  |> range(start: {lo.strftime("%Y-%m-%dT%H:%M:%SZ")}, stop: {hi.strftime("%Y-%m-%dT%H:%M:%SZ")})
+  |> filter(fn: (r) => r._measurement == "weather")
+  |> filter(fn: (r) => r._field == "temp_f")
+  |> last()
+'''
+    for table in query_api.query(flux, org=INFLUXDB_ORG):
+        for record in table.records:
+            return record.get_value()
+    return None
+
+
+def is_heating_run(query_api, event: dict) -> bool:
+    """Whether `event` peaked too low for hot water at the outdoor temperature
+    when it started: then it is space heating, not a bath. No temperature means
+    the run is kept."""
+    # Both log lines below (rule skipped for missing weather, run rejected as
+    # heating) repeat on each pass while the run is in the lookback, by design.
+    temp = query_outdoor_temp(query_api, event["start"])
+    start = event["start"].astimezone(LOCAL_TZ).strftime('%Y-%m-%d %H:%M')
+    if temp is None:
+        logger.info(f"No outdoor temperature for {start}, cold-weather rule skipped")
+        return False
+    if not attribution.is_space_heating(event["hp_peak_5min_w"], temp):
+        return False
+    logger.info(f"Not a bath, heating: {start}-"
+                f"{event['end'].astimezone(LOCAL_TZ).strftime('%H:%M')}, "
+                f"peak {event['hp_peak_5min_w']:.0f} W at {temp:.0f}F")
+    return True
+
+
 def write_bath_event(write_api, event: dict, status: str = "completed"):
     """Write a bath_event point to InfluxDB."""
     point = (
@@ -119,7 +158,8 @@ def run_detection(query_api, start: datetime, stop: datetime) -> list[dict]:
     """Detect baths in [start, stop) of the hvac_mode timeline (written by
     hvac_classifier). The timeline is read in chunks and judged as one list, so
     a run across a chunk edge is found once and whole. Runs that overlap a
-    heated wash are dropped. `start` and `stop` must be in UTC."""
+    heated wash, or that are cold-weather heating, are dropped. `start` and
+    `stop` must be in UTC."""
     intervals = []
     t = start
     while t < stop:
@@ -137,6 +177,8 @@ def run_detection(query_api, start: datetime, stop: datetime) -> list[dict]:
                         f"{ev['start'].astimezone(LOCAL_TZ).strftime('%Y-%m-%d %H:%M')}-"
                         f"{ev['end'].astimezone(LOCAL_TZ).strftime('%H:%M')}")
             continue
+        if is_heating_run(query_api, ev):
+            continue
         baths.append(ev)
     return baths
 
@@ -147,8 +189,8 @@ def backtest(client: InfluxDBClient, days: int, write: bool = False,
     write to InfluxDB. `now` defaults to the current time.
 
     Writing only adds: a stored event is never updated or removed, so this is not
-    a rebuild. It would also bring back false baths deleted by hand (12-16, 12-19
-    in 2026), because cold-weather heating still passes the rule."""
+    a rebuild. With the cold-weather rule it no longer re-adds the 12-16 and
+    12-19 (2026) false baths deleted by hand, per the offline replay."""
     query_api = client.query_api()
     write_api = client.write_api(write_options=SYNCHRONOUS) if write else None
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
