@@ -1,7 +1,8 @@
 """Pure laundry grouping over the sub-panel's power. No I/O.
 
 Two things are found: dryer runs, in 30-second samples, and heated washes, in
-5-minute medians (bath_detector uses these to reject washer runs).
+5-minute medians (bath_detector uses these to reject washer runs). A wash often
+heats twice, so find_wash_events joins the phases into one event per wash.
 
 The dryer has no circuit of its own: it is seen in |panel.feedthrough_power_w|,
 the feed to the sub-panel it shares with the washer and small loads. Its
@@ -46,6 +47,12 @@ WASH_MAX_W = 1300
 WASH_MIN_MINUTES = 15
 WASH_BUCKET_MIN = 5
 
+WASH_JOIN_GAP_MIN = 45  # heat phases up to this far apart are one wash
+WASH_BASELINE_MIN = 30  # idle window on each side of a wash
+# Join gap + shortest phase: with this much data on each side of a wash, no
+# clipped or future phase can still join it.
+WASH_SETTLE_MIN = WASH_JOIN_GAP_MIN + WASH_MIN_MINUTES
+
 
 def find_dryer_runs(samples: list[dict]) -> list[dict]:
     """Finished dryer runs in `samples` ({"time", "power"}, in time order).
@@ -87,6 +94,57 @@ def find_heated_washes(levels: list[dict]) -> list[dict]:
             groups.append({"start": level["start"], "end": level["start"] + step})
     return [g for g in groups
             if g["end"] - g["start"] >= timedelta(minutes=WASH_MIN_MINUTES)]
+
+
+def find_wash_events(levels: list[dict]) -> list[dict]:
+    """One event per heated wash in `levels` (as for find_heated_washes), with
+    the energy of the heating above idle.
+
+    A wash too near either end of the levels is left to a pass that sees it
+    whole, so it has the same start (its key in InfluxDB) on every pass.
+    """
+    washes = []
+    for phase in find_heated_washes(levels):
+        if washes and phase["start"] - washes[-1][-1]["end"] <= timedelta(minutes=WASH_JOIN_GAP_MIN):
+            washes[-1].append(phase)
+        else:
+            washes.append([phase])
+    if not washes:
+        return []
+    settle = timedelta(minutes=WASH_SETTLE_MIN)
+    first = levels[0]["start"]
+    last = levels[-1]["start"] + timedelta(minutes=WASH_BUCKET_MIN)
+    return [_describe_wash(levels, phases) for phases in washes
+            if phases[0]["start"] - settle >= first and phases[-1]["end"] + settle <= last]
+
+
+def _describe_wash(levels, phases) -> dict:
+    start, end = phases[0]["start"], phases[-1]["end"]
+    idle = _wash_idle_level(levels, start, end)
+    net = [max(0.0, level["power"] - idle) for level in levels
+           if any(p["start"] <= level["start"] < p["end"] for p in phases)]
+    return {
+        "start": start,
+        "end": end,
+        "duration_min": round((end - start).total_seconds() / 60, 1),
+        "mean_power_w": round(sum(net) / len(net), 1),
+        "max_power_w": round(max(net), 1),
+        "energy_kwh": round(sum(net) * WASH_BUCKET_MIN / 60 / 1000, 3),
+        "heat_phases": len(phases),
+    }
+
+
+def _wash_idle_level(levels, start, end) -> float:
+    """The lower of the medians on each side of the wash. The washer's motor
+    runs after the heat, so the later side usually reads high."""
+    width = timedelta(minutes=WASH_BASELINE_MIN)
+    sides = []
+    for lo, hi in ((start - width, start), (end, end + width)):
+        powers = [level["power"] for level in levels
+                  if lo <= level["start"] < hi and level["power"] < WASH_MIN_W]
+        if powers:
+            sides.append(median(powers))
+    return min(sides, default=0.0)
 
 
 def _group(samples) -> list[list[int]]:
