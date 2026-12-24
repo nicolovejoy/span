@@ -180,8 +180,8 @@ Start at `docs/roadmap.md`. Near-term:
   hit-targets overlap at 7d+; no loading state; 44px first-paint shift. De-clutter pages: #25.
 - **Explorer backlog:** chart E2E via a `MOCK_INFLUX` fixture mode (#13); IndexedDB cache across
   reloads (#10); polling cadence (#5); 1m smoothing (#7); PWA icon; in-email settings link (#8).
-- **Cleanup candidates:** `daily_report.py`'s `_run_segments` and friends, `query_total_kwh`,
-  `_delta_arrow` are unreferenced; the stale `span.` tunnel route; the `*_v2` measurements.
+- **Cleanup candidates:** `daily_report.py`'s `query_total_kwh` and `_delta_arrow` are
+  unreferenced, and `_run_segments` is called only by a test; the stale `span.` tunnel route; the `*_v2` measurements.
 - **HVAC cooling watch:** the 2026-06-14 cooling fault apparently went away with the HRV off.
   Confirm with a 3–6 h `pi/hvac_probe.py` run during active cooling.
 
